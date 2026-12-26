@@ -1,0 +1,120 @@
+# Numou Events Architecture
+
+## 1. Purpose
+
+Numou Events manages the business lifecycle of scheduled experiences and their participation. The capability should be reusable by public events, conferences, workshops, training sessions, exhibitions, festivals, community programs and private hosted events.
+
+The capability is about **organizing and participating in an event**, not the generic delivery of software/domain events between services.
+
+## 2. Ownership model
+
+### Owned by Numou Events
+
+- Event identity, organizer reference, title/description, lifecycle and publication state.
+- Event schedule, timezone, venue/location reference and program structure.
+- Sessions, tracks, speakers/hosts and session capacity where applicable.
+- Registration policy, attendee registration and registration status.
+- Ticket products, price snapshots, capacity, holds, bookings and ticket issuance.
+- Admission windows, credentials, check-in, re-entry policy and attendance records.
+- Event-specific cancellation and transfer rules, with financial execution delegated to Finance.
+
+### Referenced from other capabilities
+
+- Tenant, user, organization, role and authorization: Identity/access-control.
+- Monetary value primitives and financial operations: Numou Foundation/Finance.
+- Payment authorization/capture/refund outcomes: payment/Finance contracts.
+- Generic files, generated passes and certificates: Document.
+- Notification templates and delivery: Notification.
+- Workflow definitions/execution: Gamelan.
+- Generic event transport, outbox infrastructure and broker adapters: shared infrastructure.
+- Product discovery, storefront, carts and marketplace listings: Commerce/Marketplace.
+
+Do not copy external aggregate state into Events. Store stable identifiers and only the snapshots needed to preserve a business decision (for example, the unit price and currency accepted when a booking is created).
+
+## 3. Target domain decomposition
+
+Keep these as cohesive packages/aggregates inside the capability first. Create Maven modules only when dependency isolation, independent deployment, or reuse justifies them.
+
+| Domain area | Core concepts | Key invariants |
+|---|---|---|
+| Event management | Event, OrganizerReference, EventStatus, Publication | Valid lifecycle transitions; tenant ownership |
+| Program and schedule | Program, Session, Track, ScheduleSlot | Explicit timezone; valid intervals; no accidental overlap where prohibited |
+| Venue | VenueReference, Location, Capacity | Venue is referenced or locally modeled only where Events owns it |
+| Registration | Registration, AttendeeReference, RegistrationPolicy | Policy checked at registration; tenant/event isolation |
+| Ticketing | TicketProduct, Inventory, Booking, Ticket | Capacity never oversold; immutable booking price snapshot |
+| Admission | AdmissionCredential, AdmissionRecord, CheckIn | Credential verification; one-time admission unless re-entry policy allows it |
+| Attendance | AttendanceRecord, AttendanceStatus | Auditable check-in/out and correction history |
+| Cancellation | CancellationPolicy, CancellationRequest | Event policy and financial refund decision remain distinct |
+
+The current code covers only part of Ticketing and Admission. Do not claim the other areas are implemented until their models, contracts, persistence and tests exist.
+
+## 4. Module catalog and dependency direction
+
+- `events-domain`: framework-neutral business types and invariants. No database, transport, framework or external service dependencies.
+- `events-spi`: outbound ports and stable adapter contracts. Depends on domain.
+- `events-application`: use cases, orchestration and policy coordination. Depends on domain and SPI.
+- `events-postgres-adapter`: PostgreSQL persistence, SQL migrations and adapter-specific integration tests. Implements SPI.
+- Future inbound adapters (REST, GraphQL, messaging consumers, mobile/box-office integration) should be separate adapters or live in the consuming application. They must call application use cases, not bypass them.
+
+The dependency direction is:
+
+```text
+Inbound adapter -> Application -> SPI <- PostgreSQL adapter
+                         |
+                       Domain
+```
+
+The domain must not import application, SPI, Quarkus, JDBC, PostgreSQL, HTTP or messaging APIs. Application code must not depend on a concrete adapter.
+
+## 5. Ticketing lifecycle requirements
+
+The current ticketing slice should converge on explicit state transitions:
+
+- Inventory: configured capacity, confirmed quantity and active unexpired holds. Available capacity is derived, never independently trusted.
+- Booking: HELD -> CONFIRMED, RELEASED or EXPIRED. A later payment/refund workflow must not silently reopen a booking.
+- Idempotency: scope keys to tenant and operation; same key + same canonical request returns the original result; same key + different request is a conflict.
+- Confirmation: only a trusted payment result may confirm; confirmation and inventory accounting are one atomic operation.
+- Expiry: expiry workers are repeatable and safe under concurrent execution.
+- Admission: credential digests only; credential rotation/revocation is auditable; scan idempotency is durable and scoped to the ticket/event/tenant.
+- Re-entry: explicit policy and admission records are required; do not overload a single USED flag if multiple entries are supported.
+
+All operations must be safe under retries and concurrent instances. Java synchronized blocks do not provide cross-process correctness.
+
+## 6. Integration and reliability
+
+- Use stable IDs and versioned contracts at capability boundaries.
+- Include tenant, actor/service identity, correlation and causation metadata where appropriate.
+- Use transactional outbox records when publishing state changes that must not be lost between database commit and broker publication.
+- Consumers must be idempotent and tolerate duplicate/out-of-order delivery.
+- Keep broker selection and delivery guarantees in shared infrastructure, not in the Events domain.
+- Avoid synchronous cross-capability database access.
+- Do not perform payment capture/refund inside an Events database transaction. Coordinate with Finance using an explicit workflow/saga and reconcile uncertain outcomes.
+
+## 7. Security, privacy and audit
+
+- Tenant isolation is mandatory on every lookup and mutation.
+- Authorization is checked at the application boundary using trusted identity/access-control context.
+- Do not store raw QR, barcode, RFID or wallet secrets; store digests and rotate credentials through controlled operations.
+- Avoid putting attendee PII or credential material in logs, metrics, traces or integration-event payloads.
+- Record actor, time, reason and correlation for privileged changes, manual admission overrides, cancellations and attendance corrections.
+- Define retention and deletion behavior for attendee data with the owning privacy policy; preserve legally required financial/audit records in their owning capabilities.
+
+## 8. Testing strategy
+
+- Domain tests: lifecycle transitions, time boundaries, capacity, price snapshots, credential validation, replay and re-entry rules.
+- Application tests: trusted context propagation, idempotency, payment outcome handling, policy coordination and failure paths.
+- PostgreSQL integration tests: migrations from an empty database, tenant isolation, concurrent holds, confirm/release/expiry races, idempotency collisions, rollback behavior and query plans for expiry workers.
+- Contract tests: adapter conformance to SPI behavior.
+- Avoid tests that only assert getters or mirror implementation details.
+
+## 9. Incremental roadmap
+
+1. Establish ownership, module catalog and contribution policy.
+2. Harden the current ticketing slice: lifecycle consistency, inventory accounting, idempotency semantics and integration tests.
+3. Extract cohesive domain types from the current large ticketing class; add registration and event lifecycle models.
+4. Add program/session scheduling and venue references with timezone-safe rules.
+5. Add durable admission credentials, scan records, audit and explicit re-entry policy.
+6. Add transactional outbox integration and versioned contracts.
+7. Add optional inbound adapters and deployment profiles without coupling the domain to a runtime.
+
+Each phase should be independently reviewable and should preserve a working build.
