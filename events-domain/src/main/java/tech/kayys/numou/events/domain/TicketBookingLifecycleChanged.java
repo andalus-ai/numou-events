@@ -20,7 +20,6 @@ public record TicketBookingLifecycleChanged(
         BigDecimal totalAmount,
         String currency,
         Instant occurredAt,
-        String actorId,
         String reason) implements BusinessEvent {
 
     public static final String TYPE = "events.ticket-booking.lifecycle-changed";
@@ -38,7 +37,6 @@ public record TicketBookingLifecycleChanged(
         currency = required(currency, "currency").toUpperCase(java.util.Locale.ROOT);
         if (!currency.matches("[A-Z]{3}")) throw new IllegalArgumentException("currency must be 3 letters");
         Objects.requireNonNull(occurredAt, "occurredAt");
-        actorId = required(actorId, "actorId");
         reason = required(reason, "reason");
         if (previousStatus != null && previousStatus.isBlank()) previousStatus = null;
     }
