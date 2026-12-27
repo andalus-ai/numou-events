@@ -25,6 +25,9 @@ public record VerifiedPayment(
         provider = required(provider, "provider").toUpperCase(Locale.ROOT);
         reference = required(reference, "reference");
         verificationId = required(verificationId, "verificationId");
+        if (provider.length() > 80 || reference.length() > 240 || verificationId.length() > 200) {
+            throw new IllegalArgumentException("payment evidence identifier exceeds storage limit");
+        }
         Objects.requireNonNull(amount, "amount");
         if (amount.signum() < 0 || amount.scale() > 4) throw new IllegalArgumentException("invalid amount");
         currency = required(currency, "currency").toUpperCase(Locale.ROOT);
