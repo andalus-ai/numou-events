@@ -326,6 +326,7 @@ class PgTicketBookingStoreTest {
         inventory("tenant-a", "event-a", "general", 2);
         var held = service.hold(request("tenant-a", "event-a", "general", "key-audit", 1));
         service.release("tenant-a", held.bookingId(), transitionContext("customer requested cancellation"));
+        assertThat(store.findBooking("tenant-a", held.bookingId()).actorId()).isEqualTo("actor-1");
 
         try (var c = dataSource.getConnection();
              var s = c.prepareStatement("""
