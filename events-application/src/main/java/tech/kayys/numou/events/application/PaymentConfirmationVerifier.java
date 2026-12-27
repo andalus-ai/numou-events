@@ -1,6 +1,5 @@
 package tech.kayys.numou.events.application;
 
-import java.util.UUID;
 import tech.kayys.numou.events.spi.TicketBookingStore.BookingSnapshot;
 import tech.kayys.numou.events.spi.VerifiedPayment;
 
