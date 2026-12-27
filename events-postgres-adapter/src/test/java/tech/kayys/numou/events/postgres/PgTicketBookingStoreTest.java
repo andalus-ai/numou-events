@@ -155,6 +155,21 @@ class PgTicketBookingStoreTest {
         assertThat(confirmed.status()).isEqualTo("CONFIRMED");
         assertThat(replay.status()).isEqualTo("CONFIRMED");
         assertThat(replay.paymentReference()).isEqualTo("verified-payment-1");
+        try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
+                SELECT actor_id, correlation_id, transition_source, reason
+                FROM event_ticket_booking_audit
+                WHERE tenant_id = ? AND booking_id = ? AND new_status = 'CONFIRMED'
+                """)) {
+            s.setString(1, "tenant-a");
+            s.setObject(2, held.bookingId());
+            try (var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getString("actor_id")).isEqualTo("actor-payment");
+                assertThat(r.getString("correlation_id")).isEqualTo("correlation-payment");
+                assertThat(r.getString("transition_source")).isEqualTo("PAYMENT_CONFIRMATION");
+                assertThat(r.getString("reason")).isEqualTo("payment_verified");
+            }
+        }
         assertThatThrownBy(() -> service.hold(request("tenant-a", "event-a", "general", "key-2", 1)))
                 .isInstanceOf(TicketBookingException.class)
                 .hasMessageContaining("insufficient");
@@ -274,6 +289,34 @@ class PgTicketBookingStoreTest {
                 assertThat(r.getString("reason")).isEqualTo("booking_expired");
                 assertThat(r.getBigDecimal("amount")).isEqualByComparingTo(held.totalAmount());
                 assertThat(r.getString("currency")).isEqualTo(held.currency());
+            }
+        }
+    }
+
+    @Test
+    void expiryWorkerRecordsItsOwnTrustedActorAndCorrelation() throws Exception {
+        inventory("tenant-a", "event-a", "general", 2);
+        var held = service.hold(request("tenant-a", "event-a", "general", "key-expiry-worker", 1));
+        var expiryContext = new BookingTransitionContext("service:events-expiry-worker", "expiry-run-17",
+                BookingTransitionContext.Source.SYSTEM_EXPIRY, "scheduled_hold_expiry");
+
+        int expired = store.expireDueHolds(held.expiresAt(), 100, expiryContext);
+
+        assertThat(expired).isEqualTo(1);
+        assertThat(store.findBooking("tenant-a", held.bookingId()).status()).isEqualTo("EXPIRED");
+        try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
+                SELECT actor_id, correlation_id, transition_source, reason
+                FROM event_ticket_booking_audit
+                WHERE tenant_id = ? AND booking_id = ? AND new_status = 'EXPIRED'
+                """)) {
+            s.setString(1, "tenant-a");
+            s.setObject(2, held.bookingId());
+            try (var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getString("actor_id")).isEqualTo("service:events-expiry-worker");
+                assertThat(r.getString("correlation_id")).isEqualTo("expiry-run-17");
+                assertThat(r.getString("transition_source")).isEqualTo("SYSTEM_EXPIRY");
+                assertThat(r.getString("reason")).isEqualTo("scheduled_hold_expiry");
             }
         }
     }
