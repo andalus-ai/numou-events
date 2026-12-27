@@ -19,8 +19,9 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Channel-neutral use cases. Authentication/authorization must establish tenantId and actorId
- * before invoking this service; request payloads must never be trusted to choose tenant identity.
+ * Channel-neutral use cases. Inbound adapters must establish tenant and actor identity through
+ * authentication/authorization and construct transition metadata from trusted execution context;
+ * caller-controlled business payloads must never choose tenant or audit actor identity.
  */
 public final class TicketBookingService {
     private final TicketBookingStore store;
