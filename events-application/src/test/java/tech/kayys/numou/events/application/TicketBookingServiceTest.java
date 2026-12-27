@@ -11,6 +11,7 @@ import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import org.junit.jupiter.api.Test;
+import tech.kayys.numou.events.spi.BookingTransitionContext;
 import tech.kayys.numou.events.spi.TicketBookingStore;
 import tech.kayys.numou.events.spi.TicketBookingStore.BookingSnapshot;
 import tech.kayys.numou.events.spi.TicketBookingStore.HoldCommand;
@@ -47,10 +48,10 @@ class TicketBookingServiceTest {
         public void createInventory(Inventory inventory) { }
         public BookingSnapshot placeHold(HoldCommand command) { commands.add(command); return null; }
         public BookingSnapshot findBooking(String tenantId, java.util.UUID bookingId) { return null; }
-        public BookingSnapshot confirm(tech.kayys.numou.events.spi.VerifiedPayment payment, Instant now) { return null; }
+        public BookingSnapshot confirm(tech.kayys.numou.events.spi.VerifiedPayment payment, BookingTransitionContext context, Instant now) { return null; }
         public void recordUnappliedPayment(tech.kayys.numou.events.spi.VerifiedPayment payment, String reason, Instant observedAt) { }
         public void resolvePaymentReconciliation(String tenantId, String paymentProvider, String paymentReference, String resolutionReference, String resolutionReason, Instant resolvedAt) { }
-        public BookingSnapshot release(String tenantId, java.util.UUID bookingId, String reason, Instant now) { return null; }
-        public int expireDueHolds(Instant now, int limit) { return 0; }
+        public BookingSnapshot release(String tenantId, java.util.UUID bookingId, BookingTransitionContext context, Instant now) { return null; }
+        public int expireDueHolds(Instant now, int limit, BookingTransitionContext context) { return 0; }
     }
 }
