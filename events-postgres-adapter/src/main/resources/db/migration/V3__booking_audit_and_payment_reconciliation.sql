@@ -100,7 +100,7 @@ CREATE TABLE event_ticket_payment_reconciliation (
             AND resolution_reference IS NULL AND resolution_reason IS NULL)
         OR
         (status = 'RESOLVED' AND resolved_at IS NOT NULL
-            AND resolution_reason IS NOT NULL)
+            AND resolution_reference IS NOT NULL AND resolution_reason IS NOT NULL)
     )
 );
 
