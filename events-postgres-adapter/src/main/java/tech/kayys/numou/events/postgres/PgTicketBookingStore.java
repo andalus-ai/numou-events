@@ -6,6 +6,7 @@ import tech.kayys.numou.events.spi.TicketBookingStore;
 import tech.kayys.numou.events.spi.TicketBookingStore.BookingSnapshot;
 import tech.kayys.numou.events.spi.TicketBookingStore.HoldCommand;
 import tech.kayys.numou.events.spi.TicketBookingStore.Inventory;
+import tech.kayys.numou.events.spi.VerifiedPayment;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
@@ -134,10 +135,16 @@ public final class PgTicketBookingStore implements TicketBookingStore {
     }
 
     @Override
-    public BookingSnapshot confirm(String tenantId, UUID bookingId, String paymentReference, Instant now) {
-        String tenant = required(tenantId, "tenantId");
-        Objects.requireNonNull(bookingId, "bookingId");
-        String reference = required(paymentReference, "paymentReference");
+    public BookingSnapshot findBooking(String tenantId, UUID bookingId) {
+        return find(required(tenantId, "tenantId"), Objects.requireNonNull(bookingId, "bookingId"));
+    }
+
+    @Override
+    public BookingSnapshot confirm(VerifiedPayment payment, Instant now) {
+        Objects.requireNonNull(payment, "payment");
+        String tenant = payment.tenantId();
+        UUID bookingId = payment.bookingId();
+        String reference = payment.reference();
         Objects.requireNonNull(now, "now");
         if (reference.length() > 240) throw new IllegalArgumentException("paymentReference is too long");
         try (Connection c = dataSource.getConnection()) {
@@ -154,9 +161,11 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                 }
                 BookingSnapshot current = find(c, tenant, bookingId, true);
                 if ("CONFIRMED".equals(current.status())) {
-                    if (!reference.equals(current.paymentReference())) {
+                    if (!reference.equals(current.paymentReference())
+                            || !payment.provider().equals(current.paymentProvider())
+                            || !payment.verificationId().equals(current.paymentVerificationId())) {
                         throw new TicketBookingException(Code.INVALID_PAYMENT_REFERENCE,
-                                "booking is already confirmed against a different payment reference");
+                                "booking is already confirmed against different payment evidence");
                     }
                     c.commit();
                     return current;
@@ -165,6 +174,11 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                     throw new TicketBookingException(Code.INVALID_BOOKING_STATE,
                             "only an active hold can be confirmed; current status is " + current.status());
                 }
+                if (current.totalAmount().compareTo(payment.amount()) != 0
+                        || !current.currency().equals(payment.currency())) {
+                    throw new TicketBookingException(Code.INVALID_PAYMENT_REFERENCE,
+                            "verified payment amount or currency does not match booking");
+                }
                 if (!now.isBefore(current.expiresAt())) {
                     updateStatus(c, tenant, bookingId, "EXPIRED", now, null, null);
                     c.commit();
@@ -172,14 +186,19 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                             "booking hold expired before payment confirmation");
                 }
                 String updateBooking = """
-                        UPDATE event_ticket_booking SET status = 'CONFIRMED', payment_reference = ?, updated_at = ?
+                        UPDATE event_ticket_booking
+                        SET status = 'CONFIRMED', payment_provider = ?, payment_reference = ?,
+                            payment_verification_id = ?, payment_verified_at = ?, updated_at = ?
                         WHERE tenant_id = ? AND booking_id = ? AND status = 'HELD'
                         """;
                 try (PreparedStatement s = c.prepareStatement(updateBooking)) {
-                    s.setString(1, reference);
-                    s.setTimestamp(2, Timestamp.from(now));
-                    s.setString(3, tenant);
-                    s.setObject(4, bookingId);
+                    s.setString(1, payment.provider());
+                    s.setString(2, reference);
+                    s.setString(3, payment.verificationId());
+                    s.setTimestamp(4, Timestamp.from(payment.verifiedAt()));
+                    s.setTimestamp(5, Timestamp.from(now));
+                    s.setString(6, tenant);
+                    s.setObject(7, bookingId);
                     if (s.executeUpdate() != 1) throw new TicketBookingException(Code.INVALID_BOOKING_STATE,
                             "booking changed while being confirmed");
                 }
