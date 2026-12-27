@@ -77,7 +77,7 @@ The current ticketing slice should converge on explicit state transitions:
 - Confirmation: only a trusted payment result may confirm; confirmation and inventory accounting are one atomic operation.
 - Payment verification: the application requires an injected `PaymentConfirmationVerifier` port, implemented by the Finance integration. It must resolve provider state independently, verify success and tenant/booking association, and return actual amount/currency plus stable provider evidence. Inbound webhook payloads and caller-supplied verified flags are never sufficient.
 - Payment matching: Events rechecks tenant, booking, reference, amount and currency against the immutable booking snapshot. Provider + transaction reference is unique per tenant; verification provenance is persisted for audit and safe replay.
-- Late successful payments: an expired/released booking must not be reopened by a delayed callback. The Finance integration must route the verified payment to a reconciliation/refund workflow; do not confirm the expired booking or silently discard the payment. A durable Events-side reconciliation inbox is a follow-up capability.
+- Late successful payments: an expired/released booking must not be reopened by a delayed callback. After independent Finance verification, Events records the payment in `event_ticket_payment_reconciliation` with provider evidence, amount/currency, booking link, observation time and reason. Repeated delivery is idempotent by tenant + provider + payment reference. This is an Events-side exception inbox, not a payment ledger; Finance remains responsible for reconciliation decisions, refunds and reversals.
 - Expiry: expiry workers are repeatable and safe under concurrent execution.
 - Admission: credential digests only; credential rotation/revocation is auditable; scan idempotency is durable and scoped to the ticket/event/tenant.
 - Re-entry: explicit policy and admission records are required; do not overload a single USED flag if multiple entries are supported.
@@ -100,7 +100,7 @@ All operations must be safe under retries and concurrent instances. Java synchro
 - Authorization is checked at the application boundary using trusted identity/access-control context.
 - Do not store raw QR, barcode, RFID or wallet secrets; store digests and rotate credentials through controlled operations.
 - Avoid putting attendee PII or credential material in logs, metrics, traces or integration-event payloads.
-- Record actor, time, reason and correlation for privileged changes, manual admission overrides, cancellations and attendance corrections.
+- Booking status changes are captured transactionally in append-only `event_ticket_booking_audit` by a database trigger, including initial hold creation, previous/new status, booking actor, correlation, reason and payment provenance. The audit is scoped to the booking tenant and cannot be updated/deleted through ordinary SQL operations. Record actor, time, reason and correlation for privileged changes, manual admission overrides, cancellations and attendance corrections.
 - Define retention and deletion behavior for attendee data with the owning privacy policy; preserve legally required financial/audit records in their owning capabilities.
 
 ## 8. Testing strategy
@@ -118,7 +118,7 @@ All operations must be safe under retries and concurrent instances. Java synchro
 3. Extract cohesive domain types from the current large ticketing class; add registration and event lifecycle models.
 4. Add program/session scheduling and venue references with timezone-safe rules.
 5. Add durable admission credentials, scan records, audit and explicit re-entry policy.
-6. Add transactional outbox integration and versioned contracts.
+6. Integrate the shared transactional outbox and versioned booking lifecycle contracts; do not create an Events-specific broker or duplicate shared outbox infrastructure.
 7. Add optional inbound adapters and deployment profiles without coupling the domain to a runtime.
 
 Each phase should be independently reviewable and should preserve a working build.
