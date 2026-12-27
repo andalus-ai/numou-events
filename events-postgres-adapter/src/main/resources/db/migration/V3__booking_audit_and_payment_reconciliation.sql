@@ -60,7 +60,7 @@ END;
 $$ LANGUAGE plpgsql;
 
 CREATE TRIGGER trg_event_ticket_booking_audit
-AFTER INSERT OR UPDATE OF status ON event_ticket_booking
+AFTER INSERT OR UPDATE ON event_ticket_booking
 FOR EACH ROW EXECUTE FUNCTION record_event_ticket_booking_audit();
 
 -- Audit history is append-only even for application database roles.
