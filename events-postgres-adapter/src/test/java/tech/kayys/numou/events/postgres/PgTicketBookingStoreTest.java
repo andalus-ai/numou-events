@@ -106,6 +106,66 @@ class PgTicketBookingStoreTest {
     }
 
     @Test
+    void bookingCreationAndReleaseAppendTenantScopedLifecycleEvents() throws Exception {
+        inventory("tenant-a", "event-a", "general", 3);
+        var held = service.hold(request("tenant-a", "event-a", "general", "outbox-lifecycle", 1));
+
+        assertOutboxEvent(held.bookingId(), "HELD", null, "actor-1", "correlation-1");
+        service.release("tenant-a", held.bookingId(), transitionContext("customer cancellation"));
+        assertOutboxEvent(held.bookingId(), "RELEASED", "HELD", "actor-release", "correlation-release");
+
+        try (var c = dataSource.getConnection(); var s = c.prepareStatement(
+                "SELECT count(*) FROM event_ticket_outbox_test WHERE booking_id = ?")) {
+            s.setObject(1, held.bookingId());
+            try (var r = s.executeQuery()) {
+                r.next();
+                assertThat(r.getInt(1)).isEqualTo(2);
+            }
+        }
+    }
+
+    @Test
+    void outboxAppendFailureRollsBackBookingAndIdempotencyTogether() throws Exception {
+        inventory("tenant-a", "event-a", "general", 2);
+        var failingService = service(newStore(new TestOutboxAppender(true)), NOW, Duration.ofMinutes(10));
+
+        assertThatThrownBy(() -> failingService.hold(request("tenant-a", "event-a", "general", "outbox-failure", 1)))
+                .isInstanceOf(TicketBookingException.class)
+                .hasMessageContaining("Unable to create ticket booking hold");
+
+        try (var c = dataSource.getConnection(); var s = c.createStatement();
+             var r = s.executeQuery("SELECT (SELECT count(*) FROM event_ticket_booking) AS bookings, "
+                     + "(SELECT count(*) FROM event_ticket_idempotency) AS idempotency, "
+                     + "(SELECT count(*) FROM event_ticket_outbox_test) AS outbox")) {
+            r.next();
+            assertThat(r.getInt("bookings")).isZero();
+            assertThat(r.getInt("idempotency")).isZero();
+            assertThat(r.getInt("outbox")).isZero();
+        }
+    }
+
+    private void assertOutboxEvent(UUID bookingId, String newStatus, String previousStatus,
+                                   String actorId, String correlationId) throws Exception {
+        try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
+                SELECT tenant_id, event_type, previous_status, new_status, actor_id, correlation_id
+                FROM event_ticket_outbox_test WHERE booking_id = ? AND new_status = ?
+                """)) {
+            s.setObject(1, bookingId);
+            s.setString(2, newStatus);
+            try (var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getObject("tenant_id", UUID.class))
+                        .isEqualTo(UUID.nameUUIDFromBytes("numou-tenant:tenant-a".getBytes(StandardCharsets.UTF_8)));
+                assertThat(r.getString("event_type")).isEqualTo(TicketBookingLifecycleChanged.TYPE);
+                assertThat(r.getString("previous_status")).isEqualTo(previousStatus);
+                assertThat(r.getString("new_status")).isEqualTo(newStatus);
+                assertThat(r.getString("actor_id")).isEqualTo(actorId);
+                assertThat(r.getString("correlation_id")).isEqualTo(correlationId);
+            }
+        }
+    }
+
+    @Test
     void sameTenantKeyAndSameRequestReturnOriginalBooking() {
         inventory("tenant-a", "event-a", "general", 3);
         var request = request("tenant-a", "event-a", "general", "same-key", 2);
