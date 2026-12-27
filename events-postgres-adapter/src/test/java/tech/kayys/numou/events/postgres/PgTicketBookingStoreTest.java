@@ -234,6 +234,7 @@ class PgTicketBookingStoreTest {
         inventory("tenant-a", "event-a", "general", 2);
         var held = service.hold(request("tenant-a", "event-a", "general", "key-1", 2));
         var confirmed = service.confirm("tenant-a", held.bookingId(), "verified-payment-1", paymentContext());
+        assertOutboxEvent(held.bookingId(), "CONFIRMED", "HELD", "actor-payment", "correlation-payment");
         var replay = service.confirm("tenant-a", held.bookingId(), "verified-payment-1", paymentContext());
 
         assertThat(confirmed.status()).isEqualTo("CONFIRMED");
@@ -387,6 +388,8 @@ class PgTicketBookingStoreTest {
         int expired = store.expireDueHolds(held.expiresAt(), 100, expiryContext);
 
         assertThat(expired).isEqualTo(1);
+        assertOutboxEvent(held.bookingId(), "EXPIRED", "HELD",
+                "service:events-expiry-worker", "expiry-run-17");
         assertThat(store.findBooking("tenant-a", held.bookingId()).status()).isEqualTo("EXPIRED");
         try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
                 SELECT actor_id, correlation_id, transition_source, reason
