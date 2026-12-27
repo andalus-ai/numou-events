@@ -178,13 +178,14 @@ class PgTicketBookingStoreTest {
     private void assertOutboxEvent(UUID bookingId, String newStatus, String previousStatus,
                                    String actorId, String correlationId) throws Exception {
         try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
-                SELECT tenant_id, event_type, previous_status, new_status, actor_id, correlation_id
+                SELECT event_id, payload_event_id, tenant_id, event_type, previous_status, new_status, actor_id, correlation_id
                 FROM event_ticket_outbox_test WHERE booking_id = ? AND new_status = ?
                 """)) {
             s.setObject(1, bookingId);
             s.setString(2, newStatus);
             try (var r = s.executeQuery()) {
                 assertThat(r.next()).isTrue();
+                assertThat(r.getObject("event_id", UUID.class)).isEqualTo(r.getObject("payload_event_id", UUID.class));
                 assertThat(r.getObject("tenant_id", UUID.class))
                         .isEqualTo(UUID.nameUUIDFromBytes("numou-tenant:tenant-a".getBytes(StandardCharsets.UTF_8)));
                 assertThat(r.getString("event_type")).isEqualTo(TicketBookingLifecycleChanged.TYPE);
