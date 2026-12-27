@@ -13,7 +13,7 @@ public interface TicketBookingStore {
 
     BookingSnapshot findBooking(String tenantId, UUID bookingId);
 
-    BookingSnapshot confirm(VerifiedPayment payment, Instant now);
+    BookingSnapshot confirm(VerifiedPayment payment, BookingTransitionContext context, Instant now);
 
     /** Persist a verified payment that cannot be applied to its booking; never reopens the booking. */
     void recordUnappliedPayment(VerifiedPayment payment, String reason, Instant observedAt);
@@ -22,9 +22,9 @@ public interface TicketBookingStore {
     void resolvePaymentReconciliation(String tenantId, String paymentProvider, String paymentReference,
                                       String resolutionReference, String resolutionReason, Instant resolvedAt);
 
-    BookingSnapshot release(String tenantId, UUID bookingId, String reason, Instant now);
+    BookingSnapshot release(String tenantId, UUID bookingId, BookingTransitionContext context, Instant now);
 
-    int expireDueHolds(Instant now, int limit);
+    int expireDueHolds(Instant now, int limit, BookingTransitionContext context);
 
     record Inventory(String tenantId, String eventId, String productId, String currency,
                      BigDecimal unitPrice, int capacity, int maxPerOrder) {

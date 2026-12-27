@@ -1,5 +1,6 @@
 package tech.kayys.numou.events.postgres;
 
+import tech.kayys.numou.events.spi.BookingTransitionContext;
 import tech.kayys.numou.events.spi.TicketBookingException;
 import tech.kayys.numou.events.spi.TicketBookingException.Code;
 import tech.kayys.numou.events.spi.TicketBookingStore;
@@ -83,7 +84,7 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                     throw new TicketBookingException(Code.INSUFFICIENT_INVENTORY, "quantity exceeds per-order limit");
                 }
 
-                expireProductHolds(c, command.tenantId(), command.eventId(), command.productId(), command.createdAt());
+                expireProductHolds(c, command.tenantId(), command.eventId(), command.productId(), command.createdAt(), command.correlationId());
                 int activeHeld = activeHeldQuantity(c, command.tenantId(), command.eventId(),
                         command.productId(), command.createdAt());
                 if (inventory.capacity - inventory.soldQuantity - activeHeld < command.quantity()) {
@@ -140,8 +141,9 @@ public final class PgTicketBookingStore implements TicketBookingStore {
     }
 
     @Override
-    public BookingSnapshot confirm(VerifiedPayment payment, Instant now) {
+    public BookingSnapshot confirm(VerifiedPayment payment, BookingTransitionContext context, Instant now) {
         Objects.requireNonNull(payment, "payment");
+        requireSource(context, BookingTransitionContext.Source.PAYMENT_CONFIRMATION);
         String tenant = payment.tenantId();
         UUID bookingId = payment.bookingId();
         String reference = payment.reference();
@@ -183,7 +185,8 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                             "verified payment amount or currency does not match booking");
                 }
                 if (!now.isBefore(current.expiresAt())) {
-                    updateStatus(c, tenant, bookingId, "EXPIRED", now, null, null);
+                    updateStatus(c, tenant, bookingId, "EXPIRED", now, null,
+                            systemExpiryContext(context.correlationId()));
                     c.commit();
                     throw new TicketBookingException(Code.INVALID_BOOKING_STATE,
                             "booking hold expired before payment confirmation");
@@ -191,7 +194,9 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                 String updateBooking = """
                         UPDATE event_ticket_booking
                         SET status = 'CONFIRMED', payment_provider = ?, payment_reference = ?,
-                            payment_verification_id = ?, payment_verified_at = ?, updated_at = ?
+                            payment_verification_id = ?, payment_verified_at = ?, updated_at = ?,
+                            transition_actor_id = ?, transition_correlation_id = ?,
+                            transition_source = ?, transition_reason = ?
                         WHERE tenant_id = ? AND booking_id = ? AND status = 'HELD'
                         """;
                 try (PreparedStatement s = c.prepareStatement(updateBooking)) {
@@ -200,8 +205,12 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                     s.setString(3, payment.verificationId());
                     s.setTimestamp(4, Timestamp.from(payment.verifiedAt()));
                     s.setTimestamp(5, Timestamp.from(now));
-                    s.setString(6, tenant);
-                    s.setObject(7, bookingId);
+                    s.setString(6, context.actorId());
+                    s.setString(7, context.correlationId());
+                    s.setString(8, context.source().name());
+                    s.setString(9, context.reason());
+                    s.setString(10, tenant);
+                    s.setObject(11, bookingId);
                     if (s.executeUpdate() != 1) throw new TicketBookingException(Code.INVALID_BOOKING_STATE,
                             "booking changed while being confirmed");
                 }
@@ -388,12 +397,15 @@ public final class PgTicketBookingStore implements TicketBookingStore {
     }
 
     @Override
-    public BookingSnapshot release(String tenantId, UUID bookingId, String reason, Instant now) {
+    public BookingSnapshot release(String tenantId, UUID bookingId, BookingTransitionContext context, Instant now) {
         String tenant = required(tenantId, "tenantId");
-        String releaseReason = required(reason, "reason");
+        Objects.requireNonNull(context, "context");
+        if (context.source() != BookingTransitionContext.Source.USER_COMMAND
+                && context.source() != BookingTransitionContext.Source.ADMIN_COMMAND) {
+            throw new IllegalArgumentException("release requires a user or administrative command context");
+        }
         Objects.requireNonNull(bookingId, "bookingId");
         Objects.requireNonNull(now, "now");
-        if (releaseReason.length() > 500) throw new IllegalArgumentException("reason is too long");
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
             try {
@@ -409,7 +421,7 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                     throw new TicketBookingException(Code.INVALID_BOOKING_STATE,
                             "only a held booking can be released; refund workflow is separate");
                 }
-                updateStatus(c, tenant, bookingId, "RELEASED", now, null, releaseReason);
+                updateStatus(c, tenant, bookingId, "RELEASED", now, null, context);
                 c.commit();
                 return find(tenant, bookingId);
             } catch (RuntimeException | SQLException e) {
@@ -424,8 +436,9 @@ public final class PgTicketBookingStore implements TicketBookingStore {
     }
 
     @Override
-    public int expireDueHolds(Instant now, int limit) {
+    public int expireDueHolds(Instant now, int limit, BookingTransitionContext context) {
         Objects.requireNonNull(now, "now");
+        requireSource(context, BookingTransitionContext.Source.SYSTEM_EXPIRY);
         if (limit < 1 || limit > 10_000) throw new IllegalArgumentException("limit must be between 1 and 10000");
         String sql = """
                 WITH due AS (
@@ -435,13 +448,18 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                     LIMIT ?
                     FOR UPDATE SKIP LOCKED
                 )
-                UPDATE event_ticket_booking b SET status = 'EXPIRED', updated_at = ?
+                UPDATE event_ticket_booking b SET status = 'EXPIRED', updated_at = ?, transition_actor_id = ?,
+                    transition_correlation_id = ?, transition_source = ?, transition_reason = ?
                 FROM due WHERE b.tenant_id = due.tenant_id AND b.booking_id = due.booking_id
                 """;
         try (Connection c = dataSource.getConnection(); PreparedStatement s = c.prepareStatement(sql)) {
             s.setTimestamp(1, Timestamp.from(now));
             s.setInt(2, limit);
             s.setTimestamp(3, Timestamp.from(now));
+            s.setString(4, context.actorId());
+            s.setString(5, context.correlationId());
+            s.setString(6, context.source().name());
+            s.setString(7, context.reason());
             return s.executeUpdate();
         } catch (SQLException e) {
             throw persistence("Unable to expire due ticket holds", e);
@@ -501,13 +519,18 @@ public final class PgTicketBookingStore implements TicketBookingStore {
         }
     }
 
-    private void expireProductHolds(Connection c, String tenant, String event, String product, Instant now) throws SQLException {
+    private void expireProductHolds(Connection c, String tenant, String event, String product,
+                                    Instant now, String correlationId) throws SQLException {
         try (PreparedStatement s = c.prepareStatement("""
-                UPDATE event_ticket_booking SET status = 'EXPIRED', updated_at = ?
+                UPDATE event_ticket_booking SET status = 'EXPIRED', updated_at = ?,
+                    transition_actor_id = 'service:events-booking-maintenance',
+                    transition_correlation_id = ?, transition_source = 'SYSTEM_EXPIRY',
+                    transition_reason = 'hold_expired'
                 WHERE tenant_id = ? AND event_id = ? AND product_id = ? AND status = 'HELD' AND expires_at <= ?
                 """)) {
-            s.setTimestamp(1, Timestamp.from(now)); s.setString(2, tenant); s.setString(3, event);
-            s.setString(4, product); s.setTimestamp(5, Timestamp.from(now)); s.executeUpdate();
+            s.setTimestamp(1, Timestamp.from(now)); s.setString(2, correlationId);
+            s.setString(3, tenant); s.setString(4, event); s.setString(5, product);
+            s.setTimestamp(6, Timestamp.from(now)); s.executeUpdate();
         }
     }
 
@@ -522,15 +545,30 @@ public final class PgTicketBookingStore implements TicketBookingStore {
     }
 
     private void updateStatus(Connection c, String tenant, UUID bookingId, String status,
-                              Instant now, String paymentReference, String reason) throws SQLException {
+                              Instant now, String paymentReference, BookingTransitionContext context) throws SQLException {
         try (PreparedStatement s = c.prepareStatement("""
                 UPDATE event_ticket_booking SET status = ?, updated_at = ?,
-                    payment_reference = COALESCE(?, payment_reference), release_reason = COALESCE(?, release_reason)
+                    payment_reference = COALESCE(?, payment_reference),
+                    release_reason = CASE WHEN ? = 'RELEASED' THEN COALESCE(?, release_reason) ELSE release_reason END,
+                    transition_actor_id = ?, transition_correlation_id = ?, transition_source = ?, transition_reason = ?
                 WHERE tenant_id = ? AND booking_id = ?
                 """)) {
             s.setString(1, status); s.setTimestamp(2, Timestamp.from(now)); s.setString(3, paymentReference);
-            s.setString(4, reason); s.setString(5, tenant); s.setObject(6, bookingId); s.executeUpdate();
+             s.setString(4, status); s.setString(5, context.reason()); s.setString(6, context.actorId());
+            s.setString(7, context.correlationId()); s.setString(8, context.source().name());
+            s.setString(9, context.reason()); s.setString(10, tenant); s.setObject(11, bookingId);
+            s.executeUpdate();
         }
+    }
+
+    private static void requireSource(BookingTransitionContext context, BookingTransitionContext.Source expected) {
+        Objects.requireNonNull(context, "context");
+        if (context.source() != expected) throw new IllegalArgumentException("transition context source must be " + expected);
+    }
+
+    private static BookingTransitionContext systemExpiryContext(String correlationId) {
+        return new BookingTransitionContext("service:events-booking-maintenance", correlationId,
+                BookingTransitionContext.Source.SYSTEM_EXPIRY, "hold_expired");
     }
 
     private BookingSnapshot find(String tenant, UUID bookingId) {

@@ -1,5 +1,6 @@
 package tech.kayys.numou.events.application;
 
+import tech.kayys.numou.events.spi.BookingTransitionContext;
 import tech.kayys.numou.events.spi.TicketBookingStore;
 import tech.kayys.numou.events.spi.TicketBookingStore.BookingSnapshot;
 import tech.kayys.numou.events.spi.TicketBookingStore.HoldCommand;
@@ -18,8 +19,9 @@ import java.util.Objects;
 import java.util.UUID;
 
 /**
- * Channel-neutral use cases. Authentication/authorization must establish tenantId and actorId
- * before invoking this service; request payloads must never be trusted to choose tenant identity.
+ * Channel-neutral use cases. Inbound adapters must establish tenant and actor identity through
+ * authentication/authorization and construct transition metadata from trusted execution context;
+ * caller-controlled business payloads must never choose tenant or audit actor identity.
  */
 public final class TicketBookingService {
     private final TicketBookingStore store;
@@ -56,7 +58,8 @@ public final class TicketBookingService {
      * Confirms only after the trusted Finance integration has independently verified provider state.
      * The returned payment facts are checked again against the immutable booking snapshot.
      */
-    public BookingSnapshot confirm(String tenantId, UUID bookingId, String paymentReference) {
+    public BookingSnapshot confirm(String tenantId, UUID bookingId, String paymentReference, BookingTransitionContext context) {
+        requireSource(context, BookingTransitionContext.Source.PAYMENT_CONFIRMATION);
         if (paymentReference == null || paymentReference.isBlank()) {
             throw new IllegalArgumentException("paymentReference must not be blank");
         }
@@ -73,7 +76,7 @@ public final class TicketBookingService {
                     "verified payment does not match booking tenant, identity, amount, currency or reference");
         }
         try {
-            return store.confirm(payment, clock.instant());
+            return store.confirm(payment, context, clock.instant());
         } catch (tech.kayys.numou.events.spi.TicketBookingException failure) {
             if (failure.code() != tech.kayys.numou.events.spi.TicketBookingException.Code.INVALID_BOOKING_STATE) {
                 throw failure;
@@ -91,12 +94,25 @@ public final class TicketBookingService {
         }
     }
 
-    public BookingSnapshot release(String tenantId, UUID bookingId, String reason) {
-        return store.release(tenantId, bookingId, reason, clock.instant());
+    public BookingSnapshot release(String tenantId, UUID bookingId, BookingTransitionContext context) {
+        Objects.requireNonNull(context, "context");
+        if (context.source() != BookingTransitionContext.Source.USER_COMMAND
+                && context.source() != BookingTransitionContext.Source.ADMIN_COMMAND) {
+            throw new IllegalArgumentException("release requires a user or administrative command context");
+        }
+        return store.release(tenantId, bookingId, context, clock.instant());
     }
 
-    public int expireDueHolds(int limit) {
-        return store.expireDueHolds(clock.instant(), limit);
+    public int expireDueHolds(int limit, BookingTransitionContext context) {
+        requireSource(context, BookingTransitionContext.Source.SYSTEM_EXPIRY);
+        return store.expireDueHolds(clock.instant(), limit, context);
+    }
+
+    private static void requireSource(BookingTransitionContext context, BookingTransitionContext.Source expected) {
+        Objects.requireNonNull(context, "context");
+        if (context.source() != expected) {
+            throw new IllegalArgumentException("transition context source must be " + expected);
+        }
     }
 
     private static String fingerprint(HoldRequest r) {

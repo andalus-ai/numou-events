@@ -88,7 +88,7 @@ All operations must be safe under retries and concurrent instances. Java synchro
 
 - Use stable IDs and versioned contracts at capability boundaries.
 - Include tenant, actor/service identity, correlation and causation metadata where appropriate.
-- Use transactional outbox records when publishing state changes that must not be lost between database commit and broker publication.
+- Use a shared transactional outbox contract when publishing state changes that must not be lost between database commit and broker publication. Queue currently owns its own queue-specific outbox contract and storage; it is not a shared infrastructure API and Events must not depend on Queue or copy its capability-owned implementation. No reusable shared Numou outbox contract was found during this phase, so Events must not claim broker publication reliability until the platform extracts a neutral contract into shared infrastructure.
 - Consumers must be idempotent and tolerate duplicate/out-of-order delivery.
 - Keep broker selection and delivery guarantees in shared infrastructure, not in the Events domain.
 - Avoid synchronous cross-capability database access.
@@ -100,7 +100,7 @@ All operations must be safe under retries and concurrent instances. Java synchro
 - Authorization is checked at the application boundary using trusted identity/access-control context.
 - Do not store raw QR, barcode, RFID or wallet secrets; store digests and rotate credentials through controlled operations.
 - Avoid putting attendee PII or credential material in logs, metrics, traces or integration-event payloads.
-- Booking status changes are captured transactionally in append-only `event_ticket_booking_audit` by a database trigger, including initial hold creation, previous/new status, booking-initiating actor context, transition source (`BOOKING_REQUEST`, `FINANCE_VERIFICATION`, `SYSTEM_EXPIRY` or `RELEASE_COMMAND`), correlation, reason and payment provenance. The current booking API does not yet propagate the authenticated actor for each release/administrative transition; do not interpret `actor_id` as the actor who executed every transition. The audit is scoped to the booking tenant and cannot be updated/deleted through ordinary row-level SQL operations. Record actor, time, reason and correlation for privileged changes, manual admission overrides, cancellations and attendance corrections.
+- Booking status changes are captured transactionally in append-only `event_ticket_booking_audit` by a database trigger. The original `actor_id` and `correlation_id` remain the immutable booking-initiator context; each later transition supplies a separate trusted `BookingTransitionContext` with actor, correlation, source (`USER_COMMAND`, `ADMIN_COMMAND`, `PAYMENT_CONFIRMATION` or `SYSTEM_EXPIRY`) and reason. The audit records the actor and correlation that actually caused each transition. Inbound adapters must construct this context from authenticated identity and tracing metadata, never from caller-controlled business payload fields. System workers must use an explicit service identity. The audit is tenant-scoped and cannot be updated/deleted through ordinary row-level SQL operations. Record actor, time, reason and correlation for privileged changes, manual admission overrides, cancellations and attendance corrections.
 - Define retention and deletion behavior for attendee data with the owning privacy policy; preserve legally required financial/audit records in their owning capabilities.
 
 ## 8. Testing strategy
@@ -118,7 +118,7 @@ All operations must be safe under retries and concurrent instances. Java synchro
 3. Extract cohesive domain types from the current large ticketing class; add registration and event lifecycle models.
 4. Add program/session scheduling and venue references with timezone-safe rules.
 5. Add durable admission credentials, scan records, audit and explicit re-entry policy.
-6. Integrate the shared transactional outbox and versioned booking lifecycle contracts; do not create an Events-specific broker or duplicate shared outbox infrastructure.
+6. Extract a neutral transactional outbox contract into shared Numou infrastructure (using Queue's implementation as a design reference, not a dependency), then integrate versioned booking lifecycle contracts in Events. Do not create an Events-specific broker or depend on Queue's capability-owned outbox.
 7. Add optional inbound adapters and deployment profiles without coupling the domain to a runtime.
 
 Each phase should be independently reviewable and should preserve a working build.
