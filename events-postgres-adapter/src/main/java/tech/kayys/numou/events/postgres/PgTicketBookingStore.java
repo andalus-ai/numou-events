@@ -312,6 +312,76 @@ public final class PgTicketBookingStore implements TicketBookingStore {
         }
     }
 
+
+    @Override
+    public void resolvePaymentReconciliation(String tenantId, String paymentProvider, String paymentReference,
+                                             String resolutionReference, String resolutionReason, Instant resolvedAt) {
+        String tenant = required(tenantId, "tenantId");
+        String provider = required(paymentProvider, "paymentProvider");
+        String reference = required(paymentReference, "paymentReference");
+        String resolutionId = required(resolutionReference, "resolutionReference");
+        String reason = required(resolutionReason, "resolutionReason");
+        Objects.requireNonNull(resolvedAt, "resolvedAt");
+        if (provider.length() > 80 || reference.length() > 240 || resolutionId.length() > 240 || reason.length() > 500) {
+            throw new IllegalArgumentException("payment reconciliation resolution field is too long");
+        }
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                try (PreparedStatement s = c.prepareStatement("""
+                        SELECT status, resolution_reference, resolution_reason
+                        FROM event_ticket_payment_reconciliation
+                        WHERE tenant_id = ? AND payment_provider = ? AND payment_reference = ?
+                        FOR UPDATE
+                        """)) {
+                    s.setString(1, tenant);
+                    s.setString(2, provider);
+                    s.setString(3, reference);
+                    try (ResultSet r = s.executeQuery()) {
+                        if (!r.next()) {
+                            throw new TicketBookingException(Code.BOOKING_NOT_FOUND,
+                                    "payment reconciliation item was not found");
+                        }
+                        if ("RESOLVED".equals(r.getString("status"))) {
+                            if (!resolutionId.equals(r.getString("resolution_reference"))
+                                    || !reason.equals(r.getString("resolution_reason"))) {
+                                throw new TicketBookingException(Code.INVALID_BOOKING_STATE,
+                                        "payment reconciliation item was already resolved differently");
+                            }
+                            c.commit();
+                            return;
+                        }
+                    }
+                }
+                try (PreparedStatement s = c.prepareStatement("""
+                        UPDATE event_ticket_payment_reconciliation
+                        SET status = 'RESOLVED', resolution_reference = ?, resolution_reason = ?, resolved_at = ?
+                        WHERE tenant_id = ? AND payment_provider = ? AND payment_reference = ?
+                          AND status = 'REQUIRES_REVIEW'
+                        """)) {
+                    s.setString(1, resolutionId);
+                    s.setString(2, reason);
+                    s.setTimestamp(3, Timestamp.from(resolvedAt));
+                    s.setString(4, tenant);
+                    s.setString(5, provider);
+                    s.setString(6, reference);
+                    if (s.executeUpdate() != 1) {
+                        throw new TicketBookingException(Code.INVALID_BOOKING_STATE,
+                                "payment reconciliation item changed while being resolved");
+                    }
+                }
+                c.commit();
+            } catch (RuntimeException | SQLException e) {
+                rollback(c, e);
+                if (e instanceof TicketBookingException t) throw t;
+                if (e instanceof SQLException sql) throw persistence("Unable to resolve payment reconciliation", sql);
+                throw (RuntimeException) e;
+            }
+        } catch (SQLException e) {
+            throw persistence("Unable to open payment reconciliation resolution transaction", e);
+        }
+    }
+
     @Override
     public BookingSnapshot release(String tenantId, UUID bookingId, String reason, Instant now) {
         String tenant = required(tenantId, "tenantId");
