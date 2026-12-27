@@ -35,6 +35,23 @@ class TicketBookingServiceTest {
     }
 
     @Test
+    void rejectsTransitionContextWithWrongSourceBeforeCallingPersistence() {
+        CapturingStore store = new CapturingStore();
+        TicketBookingService service = new TicketBookingService(store, Clock.systemUTC(), Duration.ofMinutes(5),
+                (booking, reference) -> null);
+        var userContext = new BookingTransitionContext("user-1", "corr-1",
+                BookingTransitionContext.Source.USER_COMMAND, "manual action");
+
+        assertThatThrownBy(() -> service.confirm("tenant-a", java.util.UUID.randomUUID(), "payment-1", userContext))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("PAYMENT_CONFIRMATION");
+        assertThatThrownBy(() -> service.expireDueHolds(100, userContext))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("SYSTEM_EXPIRY");
+        assertThat(store.commands).isEmpty();
+    }
+
+    @Test
     void validatesHoldDurationAndPositiveQuantity() {
         assertThatThrownBy(() -> new TicketBookingService(new CapturingStore(), Clock.systemUTC(), Duration.ZERO,
                 (booking, reference) -> null)).isInstanceOf(IllegalArgumentException.class);
