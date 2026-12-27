@@ -52,7 +52,7 @@ public class TenantRepositoryUuidResolver implements TenantUuidResolver {
         UUID canonicalId = tenant.id().value();
         UUID previous = tenantIds.putIfAbsent(code, canonicalId);
         UUID resolved = previous == null ? canonicalId : previous;
-        trimCache();
+        trimCache(code);
         return resolved;
     }
 
@@ -71,7 +71,7 @@ public class TenantRepositoryUuidResolver implements TenantUuidResolver {
         return tenantId;
     }
 
-    private void trimCache() {
+    private void trimCache(String protectedCode) {
         if (tenantIds.size() <= MAX_CACHE_ENTRIES) {
             return;
         }
@@ -79,7 +79,9 @@ public class TenantRepositoryUuidResolver implements TenantUuidResolver {
             if (tenantIds.size() <= MAX_CACHE_ENTRIES) {
                 break;
             }
-            tenantIds.remove(key);
+            if (!key.equals(protectedCode)) {
+                tenantIds.remove(key);
+            }
         }
     }
 
