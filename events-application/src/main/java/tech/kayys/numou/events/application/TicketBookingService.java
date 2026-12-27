@@ -4,6 +4,7 @@ import tech.kayys.numou.events.spi.TicketBookingStore;
 import tech.kayys.numou.events.spi.TicketBookingStore.BookingSnapshot;
 import tech.kayys.numou.events.spi.TicketBookingStore.HoldCommand;
 import tech.kayys.numou.events.spi.TicketBookingStore.Inventory;
+import tech.kayys.numou.events.spi.VerifiedPayment;
 
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
@@ -24,11 +25,14 @@ public final class TicketBookingService {
     private final TicketBookingStore store;
     private final Clock clock;
     private final Duration holdTtl;
+    private final PaymentConfirmationVerifier paymentVerifier;
 
-    public TicketBookingService(TicketBookingStore store, Clock clock, Duration holdTtl) {
+    public TicketBookingService(TicketBookingStore store, Clock clock, Duration holdTtl,
+                                PaymentConfirmationVerifier paymentVerifier) {
         this.store = Objects.requireNonNull(store, "store");
         this.clock = Objects.requireNonNull(clock, "clock");
         this.holdTtl = Objects.requireNonNull(holdTtl, "holdTtl");
+        this.paymentVerifier = Objects.requireNonNull(paymentVerifier, "paymentVerifier");
         if (holdTtl.isNegative() || holdTtl.isZero() || holdTtl.compareTo(Duration.ofMinutes(30)) > 0) {
             throw new IllegalArgumentException("holdTtl must be greater than zero and no more than 30 minutes");
         }
@@ -48,9 +52,24 @@ public final class TicketBookingService {
                 request.quantity(), request.unitPrice(), request.currency(), now, now.plus(holdTtl)));
     }
 
-    /** Called only after the Payment capability reports a verified, matching successful payment. */
-    public BookingSnapshot confirm(String tenantId, UUID bookingId, String verifiedPaymentReference) {
-        return store.confirm(tenantId, bookingId, verifiedPaymentReference, clock.instant());
+    /**
+     * Confirms only after the trusted Finance integration has independently verified provider state.
+     * The returned payment facts are checked again against the immutable booking snapshot.
+     */
+    public BookingSnapshot confirm(String tenantId, UUID bookingId, String paymentReference) {
+        BookingSnapshot booking = store.findBooking(tenantId, bookingId);
+        VerifiedPayment payment = Objects.requireNonNull(
+                paymentVerifier.verify(booking, paymentReference), "payment verifier result");
+        if (!booking.tenantId().equals(payment.tenantId())
+                || !booking.bookingId().equals(payment.bookingId())
+                || !paymentReference.equals(payment.reference())
+                || booking.totalAmount().compareTo(payment.amount()) != 0
+                || !booking.currency().equals(payment.currency())) {
+            throw new tech.kayys.numou.events.spi.TicketBookingException(
+                    tech.kayys.numou.events.spi.TicketBookingException.Code.INVALID_PAYMENT_REFERENCE,
+                    "verified payment does not match booking tenant, identity, amount, currency or reference");
+        }
+        return store.confirm(payment, clock.instant());
     }
 
     public BookingSnapshot release(String tenantId, UUID bookingId, String reason) {
