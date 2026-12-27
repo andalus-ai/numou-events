@@ -73,6 +73,7 @@ The current ticketing slice should converge on explicit state transitions:
 - Inventory: configured capacity, confirmed quantity and active unexpired holds. Available capacity is derived, never independently trusted.
 - Booking: HELD -> CONFIRMED, RELEASED or EXPIRED. A later payment/refund workflow must not silently reopen a booking.
 - Idempotency: scope keys to tenant and operation; same key + same canonical request returns the original result; same key + different request is a conflict.
+- Pricing: the published ticket inventory is authoritative for currency and unit price. Booking creation snapshots those values under the inventory lock; caller-supplied price fields are compatibility-only and must never determine the amount persisted or charged. Price changes require an explicit inventory publication/versioning policy, not a booking request.
 - Confirmation: only a trusted payment result may confirm; confirmation and inventory accounting are one atomic operation.
 - Expiry: expiry workers are repeatable and safe under concurrent execution.
 - Admission: credential digests only; credential rotation/revocation is auditable; scan idempotency is durable and scoped to the ticket/event/tenant.

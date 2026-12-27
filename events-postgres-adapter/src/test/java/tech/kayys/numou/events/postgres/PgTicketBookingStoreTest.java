@@ -74,6 +74,21 @@ class PgTicketBookingStoreTest {
     }
 
     @Test
+    void bookingUsesPublishedInventoryPriceInsteadOfCallerSuppliedPrice() {
+        inventory("tenant-a", "event-a", "general", 3);
+        var request = request("tenant-a", "event-a", "general", "authoritative-price", 2);
+        var forgedPrice = new TicketBookingService.HoldRequest("tenant-a", "actor-1", "correlation-1",
+                "authoritative-price", "event-a", "general", "WEB", 2,
+                new BigDecimal("1.00"), "USD");
+
+        var booking = service.hold(forgedPrice);
+
+        assertThat(booking.unitPrice()).isEqualByComparingTo("125000.00");
+        assertThat(booking.totalAmount()).isEqualByComparingTo("250000.00");
+        assertThat(service.hold(request).bookingId()).isEqualTo(booking.bookingId());
+    }
+
+    @Test
     void idempotencyKeyCannotBeReusedForChangedPayload() {
         inventory("tenant-a", "event-a", "general", 5);
         service.hold(request("tenant-a", "event-a", "general", "same-key", 1));
