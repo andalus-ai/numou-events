@@ -18,5 +18,6 @@
         <module>events-spi</module>
         <module>events-application</module>
         <module>events-postgres-adapter</module>
+        <module>events-reliability-adapter</module>
     </modules>
 </project>
