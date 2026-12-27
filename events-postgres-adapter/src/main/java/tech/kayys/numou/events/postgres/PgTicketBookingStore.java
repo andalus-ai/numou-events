@@ -605,7 +605,7 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                 "tenant UUID resolver returned null");
         UUID eventOccurrenceId = UUID.randomUUID();
         var payload = new TicketBookingLifecycleChanged(eventOccurrenceId, bookingId, eventId, productId,
-                previousStatus, newStatus, quantity, totalAmount, currency, occurredAt, actorId, reason);
+                previousStatus, newStatus, quantity, totalAmount, currency, occurredAt, reason);
         var metadata = new EventMetadata(EventId.of(eventOccurrenceId), CorrelationId.of(correlationId), null,
                 tenantUuid, null, actorId, occurredAt.toString(), null);
         var envelope = EventEnvelope.of(metadata, payload);
