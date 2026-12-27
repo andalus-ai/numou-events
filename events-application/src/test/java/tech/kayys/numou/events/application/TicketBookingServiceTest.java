@@ -48,6 +48,7 @@ class TicketBookingServiceTest {
         public BookingSnapshot placeHold(HoldCommand command) { commands.add(command); return null; }
         public BookingSnapshot findBooking(String tenantId, java.util.UUID bookingId) { return null; }
         public BookingSnapshot confirm(tech.kayys.numou.events.spi.VerifiedPayment payment, Instant now) { return null; }
+        public void recordUnappliedPayment(tech.kayys.numou.events.spi.VerifiedPayment payment, String reason, Instant observedAt) { }
         public BookingSnapshot release(String tenantId, java.util.UUID bookingId, String reason, Instant now) { return null; }
         public int expireDueHolds(Instant now, int limit) { return 0; }
     }
