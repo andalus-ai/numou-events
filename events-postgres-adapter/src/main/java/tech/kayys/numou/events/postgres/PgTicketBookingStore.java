@@ -252,7 +252,7 @@ public final class PgTicketBookingStore implements TicketBookingStore {
             c.setAutoCommit(false);
             try {
                 try (PreparedStatement s = c.prepareStatement("""
-                        SELECT status FROM event_ticket_booking
+                        SELECT status, total_amount, currency FROM event_ticket_booking
                         WHERE tenant_id = ? AND booking_id = ? FOR UPDATE
                         """)) {
                     s.setString(1, payment.tenantId());
@@ -263,6 +263,11 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                                     "ticket booking was not found for payment reconciliation");
                         }
                         String bookingStatus = r.getString("status");
+                        if (payment.amount().compareTo(r.getBigDecimal("total_amount")) != 0
+                                || !payment.currency().equals(r.getString("currency"))) {
+                            throw new TicketBookingException(Code.INVALID_PAYMENT_REFERENCE,
+                                    "reconciliation payment amount or currency does not match booking");
+                        }
                         if (!"EXPIRED".equals(bookingStatus) && !"RELEASED".equals(bookingStatus)) {
                             throw new TicketBookingException(Code.INVALID_BOOKING_STATE,
                                     "only an expired or released booking can enter payment reconciliation");
