@@ -265,7 +265,7 @@ class PgTicketBookingStoreTest {
 
         try (var c = dataSource.getConnection();
              var s = c.prepareStatement("""
-                     SELECT previous_status, new_status, reason, actor_id, correlation_id
+                     SELECT previous_status, new_status, reason, actor_id, transition_source, correlation_id
                      FROM event_ticket_booking_audit
                      WHERE tenant_id = ? AND booking_id = ?
                      ORDER BY audit_id
@@ -278,14 +278,27 @@ class PgTicketBookingStoreTest {
                 assertThat(r.getString("new_status")).isEqualTo("HELD");
                 assertThat(r.getString("reason")).isEqualTo("booking_created");
                 assertThat(r.getString("actor_id")).isEqualTo("actor-1");
+                assertThat(r.getString("transition_source")).isEqualTo("BOOKING_REQUEST");
                 assertThat(r.getString("correlation_id")).isEqualTo("correlation-1");
                 assertThat(r.next()).isTrue();
                 assertThat(r.getString("previous_status")).isEqualTo("HELD");
                 assertThat(r.getString("new_status")).isEqualTo("RELEASED");
                 assertThat(r.getString("reason")).isEqualTo("customer requested cancellation");
+                assertThat(r.getString("transition_source")).isEqualTo("RELEASE_COMMAND");
                 assertThat(r.next()).isFalse();
             }
         }
+        assertThatThrownBy(() -> {
+            try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
+                    UPDATE event_ticket_booking_audit SET reason = 'tampered'
+                    WHERE tenant_id = ? AND booking_id = ?
+                    """)) {
+                s.setString(1, "tenant-a");
+                s.setObject(2, held.bookingId());
+                s.executeUpdate();
+            }
+        }).isInstanceOf(java.sql.SQLException.class)
+                .hasMessageContaining("append-only");
     }
 
     @Test
