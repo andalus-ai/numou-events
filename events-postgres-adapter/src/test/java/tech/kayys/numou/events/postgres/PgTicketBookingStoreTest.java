@@ -149,6 +149,37 @@ class PgTicketBookingStoreTest {
     }
 
     @Test
+    void verifiedPaymentMustMatchBookingAmountAndCurrency() {
+        inventory("tenant-a", "event-a", "general", 2);
+        var held = service.hold(request("tenant-a", "event-a", "general", "key-mismatch", 1));
+        var badVerifier = new TicketBookingService(store, Clock.fixed(NOW, ZoneOffset.UTC),
+                Duration.ofMinutes(10), (booking, reference) -> new VerifiedPayment(
+                        booking.tenantId(), booking.bookingId(), "TEST_PROVIDER", reference,
+                        "bad-verification", new BigDecimal("1.00"), "USD", NOW));
+
+        assertThatThrownBy(() -> badVerifier.confirm("tenant-a", held.bookingId(), "payment-wrong-amount"))
+                .isInstanceOf(TicketBookingException.class)
+                .hasMessageContaining("does not match booking");
+        assertThat(service.hold(request("tenant-a", "event-a", "general", "key-mismatch", 1)).status())
+                .isEqualTo("HELD");
+    }
+
+    @Test
+    void providerPaymentReferenceCannotConfirmTwoBookings() {
+        inventory("tenant-a", "event-a", "general", 3);
+        var first = service.hold(request("tenant-a", "event-a", "general", "key-first", 1));
+        var second = service.hold(request("tenant-a", "event-a", "general", "key-second", 1));
+
+        service.confirm("tenant-a", first.bookingId(), "provider-transaction-unique");
+
+        assertThatThrownBy(() -> service.confirm("tenant-a", second.bookingId(), "provider-transaction-unique"))
+                .isInstanceOf(TicketBookingException.class)
+                .hasMessageContaining("already been applied");
+        assertThat(service.hold(request("tenant-a", "event-a", "general", "key-second", 1)).status())
+                .isEqualTo("HELD");
+    }
+
+    @Test
     void latePaymentCannotConfirmExpiredHold() {
         inventory("tenant-a", "event-a", "general", 2);
         var held = service.hold(request("tenant-a", "event-a", "general", "key-1", 1));
