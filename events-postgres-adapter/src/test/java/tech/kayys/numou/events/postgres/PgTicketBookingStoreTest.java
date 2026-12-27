@@ -23,6 +23,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import tech.kayys.numou.events.application.TicketBookingService;
 import tech.kayys.numou.events.spi.TicketBookingException;
 import tech.kayys.numou.events.spi.TicketBookingStore.Inventory;
+import tech.kayys.numou.events.spi.TicketBookingStore.BookingSnapshot;
+import tech.kayys.numou.events.spi.VerifiedPayment;
 
 @Testcontainers(disabledWithoutDocker = true)
 class PgTicketBookingStoreTest {
@@ -49,6 +51,12 @@ class PgTicketBookingStoreTest {
         }
         try (var connection = dataSource.getConnection(); var statement = connection.createStatement()) {
             for (String sql : migration.split(";")) if (!sql.isBlank()) statement.execute(sql);
+            try (var v2 = PgTicketBookingStoreTest.class.getResourceAsStream(
+                    "/db/migration/V2__verified_ticket_payment_evidence.sql")) {
+                if (v2 == null) throw new IllegalStateException("verified payment migration resource is missing");
+                String migrationV2 = new String(v2.readAllBytes(), StandardCharsets.UTF_8);
+                for (String sql : migrationV2.split(";")) if (!sql.isBlank()) statement.execute(sql);
+            }
         }
     }
 
@@ -141,11 +149,42 @@ class PgTicketBookingStoreTest {
     }
 
     @Test
+    void verifiedPaymentMustMatchBookingAmountAndCurrency() {
+        inventory("tenant-a", "event-a", "general", 2);
+        var held = service.hold(request("tenant-a", "event-a", "general", "key-mismatch", 1));
+        var badVerifier = new TicketBookingService(store, Clock.fixed(NOW, ZoneOffset.UTC),
+                Duration.ofMinutes(10), (booking, reference) -> new VerifiedPayment(
+                        booking.tenantId(), booking.bookingId(), "TEST_PROVIDER", reference,
+                        "bad-verification", new BigDecimal("1.00"), "USD", NOW));
+
+        assertThatThrownBy(() -> badVerifier.confirm("tenant-a", held.bookingId(), "payment-wrong-amount"))
+                .isInstanceOf(TicketBookingException.class)
+                .hasMessageContaining("does not match booking");
+        assertThat(service.hold(request("tenant-a", "event-a", "general", "key-mismatch", 1)).status())
+                .isEqualTo("HELD");
+    }
+
+    @Test
+    void providerPaymentReferenceCannotConfirmTwoBookings() {
+        inventory("tenant-a", "event-a", "general", 3);
+        var first = service.hold(request("tenant-a", "event-a", "general", "key-first", 1));
+        var second = service.hold(request("tenant-a", "event-a", "general", "key-second", 1));
+
+        service.confirm("tenant-a", first.bookingId(), "provider-transaction-unique");
+
+        assertThatThrownBy(() -> service.confirm("tenant-a", second.bookingId(), "provider-transaction-unique"))
+                .isInstanceOf(TicketBookingException.class)
+                .hasMessageContaining("already been applied");
+        assertThat(service.hold(request("tenant-a", "event-a", "general", "key-second", 1)).status())
+                .isEqualTo("HELD");
+    }
+
+    @Test
     void latePaymentCannotConfirmExpiredHold() {
         inventory("tenant-a", "event-a", "general", 2);
         var held = service.hold(request("tenant-a", "event-a", "general", "key-1", 1));
 
-        assertThatThrownBy(() -> store.confirm("tenant-a", held.bookingId(), "verified-payment-late",
+        assertThatThrownBy(() -> store.confirm(payment(held, "verified-payment-late"),
                 held.expiresAt()))
                 .isInstanceOf(TicketBookingException.class)
                 .hasMessageContaining("expired");
@@ -160,7 +199,7 @@ class PgTicketBookingStoreTest {
         var pool = Executors.newFixedThreadPool(2);
         try {
             var confirm = pool.submit(() -> attemptTransition(() ->
-                    store.confirm("tenant-a", held.bookingId(), "verified-payment-race", NOW)));
+                    store.confirm(payment(held, "verified-payment-race"), NOW)));
             var release = pool.submit(() -> attemptTransition(() ->
                     store.release("tenant-a", held.bookingId(), "customer cancellation", NOW)));
 
@@ -202,7 +241,13 @@ class PgTicketBookingStoreTest {
     }
 
     private static TicketBookingService service(PgTicketBookingStore store, Instant now, Duration ttl) {
-        return new TicketBookingService(store, Clock.fixed(now, ZoneOffset.UTC), ttl);
+        return new TicketBookingService(store, Clock.fixed(now, ZoneOffset.UTC), ttl,
+                (booking, reference) -> payment(booking, reference));
+    }
+
+    private static VerifiedPayment payment(BookingSnapshot booking, String reference) {
+        return new VerifiedPayment(booking.tenantId(), booking.bookingId(), "TEST_PROVIDER", reference,
+                "verification-" + reference, booking.totalAmount(), booking.currency(), NOW);
     }
 
     private static TicketBookingService.HoldRequest request(

@@ -21,7 +21,8 @@ class TicketBookingServiceTest {
     void fingerprintIsStableAcrossRetryAndExcludesTransientHoldDeadline() {
         CapturingStore store = new CapturingStore();
         TicketBookingService service = new TicketBookingService(store,
-                Clock.fixed(Instant.parse("2026-11-01T10:00:00Z"), ZoneOffset.UTC), Duration.ofMinutes(10));
+                Clock.fixed(Instant.parse("2026-11-01T10:00:00Z"), ZoneOffset.UTC), Duration.ofMinutes(10),
+                (booking, reference) -> null);
         var request = new TicketBookingService.HoldRequest("tenant-a", "actor-1", "corr-1", "key-1",
                 "event-1", "regular", "WEB", 2, new BigDecimal("100.00"), "IDR");
         service.hold(request);
@@ -34,8 +35,8 @@ class TicketBookingServiceTest {
 
     @Test
     void validatesHoldDurationAndPositiveQuantity() {
-        assertThatThrownBy(() -> new TicketBookingService(new CapturingStore(), Clock.systemUTC(), Duration.ZERO))
-                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> new TicketBookingService(new CapturingStore(), Clock.systemUTC(), Duration.ZERO,
+                (booking, reference) -> null)).isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> new TicketBookingService.HoldRequest("t", "a", "c", "k", "e", "p",
                 "WEB", 0, BigDecimal.ONE, "IDR"))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -45,7 +46,8 @@ class TicketBookingServiceTest {
         final List<HoldCommand> commands = new ArrayList<>();
         public void createInventory(Inventory inventory) { }
         public BookingSnapshot placeHold(HoldCommand command) { commands.add(command); return null; }
-        public BookingSnapshot confirm(String tenantId, java.util.UUID bookingId, String paymentReference, Instant now) { return null; }
+        public BookingSnapshot findBooking(String tenantId, java.util.UUID bookingId) { return null; }
+        public BookingSnapshot confirm(tech.kayys.numou.events.spi.VerifiedPayment payment, Instant now) { return null; }
         public BookingSnapshot release(String tenantId, java.util.UUID bookingId, String reason, Instant now) { return null; }
         public int expireDueHolds(Instant now, int limit) { return 0; }
     }

@@ -11,7 +11,9 @@ public interface TicketBookingStore {
 
     BookingSnapshot placeHold(HoldCommand command);
 
-    BookingSnapshot confirm(String tenantId, UUID bookingId, String paymentReference, Instant now);
+    BookingSnapshot findBooking(String tenantId, UUID bookingId);
+
+    BookingSnapshot confirm(VerifiedPayment payment, Instant now);
 
     BookingSnapshot release(String tenantId, UUID bookingId, String reason, Instant now);
 
@@ -62,7 +64,8 @@ public interface TicketBookingStore {
                            String requestFingerprint, String salesChannel, int quantity,
                            BigDecimal unitPrice, BigDecimal totalAmount, String currency,
                            String status, Instant createdAt, Instant expiresAt,
-                           String paymentReference, String releaseReason) { }
+                           String paymentReference, String releaseReason, String paymentProvider,
+                           String paymentVerificationId, Instant paymentVerifiedAt) { }
 
     private static String required(String value, String field) {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " must not be blank");
