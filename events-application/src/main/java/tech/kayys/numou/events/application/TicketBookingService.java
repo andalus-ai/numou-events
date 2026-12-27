@@ -57,6 +57,9 @@ public final class TicketBookingService {
      * The returned payment facts are checked again against the immutable booking snapshot.
      */
     public BookingSnapshot confirm(String tenantId, UUID bookingId, String paymentReference) {
+        if (paymentReference == null || paymentReference.isBlank()) {
+            throw new IllegalArgumentException("paymentReference must not be blank");
+        }
         BookingSnapshot booking = store.findBooking(tenantId, bookingId);
         VerifiedPayment payment = Objects.requireNonNull(
                 paymentVerifier.verify(booking, paymentReference), "payment verifier result");
