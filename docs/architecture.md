@@ -54,6 +54,7 @@ The current code covers only part of Ticketing and Admission. Do not claim the o
 - `events-spi`: outbound ports and stable adapter contracts. Depends on domain.
 - `events-application`: use cases, orchestration and policy coordination. Depends on domain and SPI.
 - `events-postgres-adapter`: PostgreSQL persistence, SQL migrations and adapter-specific integration tests. Implements SPI.
+- `events-reliability-adapter`: optional Quarkus/CDI composition module. Registers Events-owned typed business events with Core Reliability and produces `PgTicketBookingStore` with the shared JDBC outbox port. It is not required by framework-neutral domain/application consumers.
 - Future inbound adapters (REST, GraphQL, messaging consumers, mobile/box-office integration) should be separate adapters or live in the consuming application. They must call application use cases, not bypass them.
 
 The dependency direction is:
@@ -90,7 +91,7 @@ All operations must be safe under retries and concurrent instances. Java synchro
 - Include tenant, actor/service identity, correlation and causation metadata where appropriate.
 - Use the canonical Numou Core Reliability contracts (`numou-reliability-spi` / `JdbcOutboxAppendPort`) and Event envelope (`numou-event-domain`) for lifecycle publication. Do not create an Events-specific outbox or depend on Queue's capability-owned outbox.
 - `PgTicketBookingStore` appends `TicketBookingLifecycleChanged` through the shared JDBC append port using the same caller-owned PostgreSQL connection and transaction as the booking mutation. If append fails, the booking mutation, inventory update, audit trigger, and outbox insert must all roll back together.
-- The host composition must provide the shared `JdbcOutboxAppendPort` implementation from Core Reliability and apply Core Reliability migrations V100-V102 to the same database. The host must register the `events.ticket-booking.lifecycle-changed` payload with the shared event serializer registry and configure the delivery relay/broker adapter.
+- The optional `events-reliability-adapter` module registers `events.ticket-booking.lifecycle-changed` through the Core Event SPI extension and composes `PgTicketBookingStore` with the `JdbcOutboxAppendPort` bean supplied by Core Reliability. The host must include the matching Core Event/Reliability runtime artifacts, apply Core Reliability migrations V100-V102 to the same database, provide the authoritative tenant resolver, and configure the delivery relay/broker adapter.
 - Events tenant keys are currently opaque strings; `TenantUuidResolver` must resolve them through the authoritative Numou Tenancy mapping to the canonical tenant UUID. Never derive tenant UUIDs from client-controlled tenant strings. Missing or ambiguous mappings fail the transaction.
 - Consumers must be idempotent and tolerate duplicate/out-of-order delivery.
 - Keep broker selection and delivery guarantees in shared infrastructure, not in the Events domain.
@@ -121,7 +122,7 @@ All operations must be safe under retries and concurrent instances. Java synchro
 3. Extract cohesive domain types from the current large ticketing class; add registration and event lifecycle models.
 4. Add program/session scheduling and venue references with timezone-safe rules.
 5. Add durable admission credentials, scan records, audit and explicit re-entry policy.
-6. Complete host composition for the shared Core Reliability outbox: wire the JDBC appender, authoritative tenant UUID resolver, event-type registry, Core migrations and relay worker; then add consumer inbox integration and contract-level delivery verification.
+6. Complete deployment composition for the shared Core Reliability outbox: wire the optional Events integration module, authoritative tenant UUID resolver, Core migrations and relay worker; then add consumer inbox integration and contract-level delivery verification.
 7. Add optional inbound adapters and deployment profiles without coupling the domain to a runtime.
 
 Each phase should be independently reviewable and should preserve a working build.
