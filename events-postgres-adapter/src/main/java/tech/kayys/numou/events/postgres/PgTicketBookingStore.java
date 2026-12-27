@@ -219,6 +219,10 @@ public final class PgTicketBookingStore implements TicketBookingStore {
             } catch (RuntimeException | SQLException e) {
                 if (!c.isClosed() && c.getAutoCommit() == false) rollback(c, e);
                 if (e instanceof TicketBookingException t) throw t;
+                if (e instanceof SQLException sql && "23505".equals(sql.getSQLState())) {
+                    throw new TicketBookingException(Code.INVALID_PAYMENT_REFERENCE,
+                            "payment provider reference has already been applied to another booking", sql);
+                }
                 if (e instanceof SQLException sql) throw persistence("Unable to confirm ticket booking", sql);
                 throw (RuntimeException) e;
             }
