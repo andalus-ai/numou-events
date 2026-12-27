@@ -382,7 +382,8 @@ public final class PgTicketBookingStore implements TicketBookingStore {
         String sql = """
                 SELECT booking_id, tenant_id, event_id, product_id, actor_id, correlation_id, idempotency_key,
                        request_fingerprint, sales_channel, quantity, unit_price, total_amount, currency,
-                       status, created_at, expires_at, payment_reference, release_reason
+                       status, created_at, expires_at, payment_reference, release_reason,
+                       payment_provider, payment_verification_id, payment_verified_at
                 FROM event_ticket_booking WHERE tenant_id = ? AND booking_id = ?
                 """ + (forUpdate ? " FOR UPDATE" : "");
         try (PreparedStatement s = c.prepareStatement(sql)) {
@@ -401,7 +402,9 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                 r.getString("sales_channel"), r.getInt("quantity"), r.getBigDecimal("unit_price"),
                 r.getBigDecimal("total_amount"), r.getString("currency"), r.getString("status"),
                 r.getTimestamp("created_at").toInstant(), r.getTimestamp("expires_at").toInstant(),
-                r.getString("payment_reference"), r.getString("release_reason"));
+                r.getString("payment_reference"), r.getString("release_reason"),
+                r.getString("payment_provider"), r.getString("payment_verification_id"),
+                r.getTimestamp("payment_verified_at") == null ? null : r.getTimestamp("payment_verified_at").toInstant());
     }
 
     private static void rollback(Connection c, Throwable original) {
