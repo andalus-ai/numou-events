@@ -72,7 +72,23 @@ public final class TicketBookingService {
                     tech.kayys.numou.events.spi.TicketBookingException.Code.INVALID_PAYMENT_REFERENCE,
                     "verified payment does not match booking tenant, identity, amount, currency or reference");
         }
-        return store.confirm(payment, clock.instant());
+        try {
+            return store.confirm(payment, clock.instant());
+        } catch (tech.kayys.numou.events.spi.TicketBookingException failure) {
+            if (failure.code() != tech.kayys.numou.events.spi.TicketBookingException.Code.INVALID_BOOKING_STATE) {
+                throw failure;
+            }
+            BookingSnapshot latest = store.findBooking(tenantId, bookingId);
+            if (!"EXPIRED".equals(latest.status()) && !"RELEASED".equals(latest.status())) {
+                throw failure;
+            }
+            String reason = "booking_" + latest.status().toLowerCase(java.util.Locale.ROOT);
+            store.recordUnappliedPayment(payment, reason, clock.instant());
+            throw new tech.kayys.numou.events.spi.TicketBookingException(
+                    tech.kayys.numou.events.spi.TicketBookingException.Code.PAYMENT_RECONCILIATION_REQUIRED,
+                    "verified payment was durably recorded for reconciliation; booking remains " + latest.status(),
+                    failure);
+        }
     }
 
     public BookingSnapshot release(String tenantId, UUID bookingId, String reason) {

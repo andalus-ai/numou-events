@@ -57,6 +57,12 @@ class PgTicketBookingStoreTest {
                 String migrationV2 = new String(v2.readAllBytes(), StandardCharsets.UTF_8);
                 for (String sql : migrationV2.split(";")) if (!sql.isBlank()) statement.execute(sql);
             }
+            try (var v3 = PgTicketBookingStoreTest.class.getResourceAsStream(
+                    "/db/migration/V3__booking_audit_and_payment_reconciliation.sql")) {
+                if (v3 == null) throw new IllegalStateException("booking audit migration resource is missing");
+                // Execute as one PostgreSQL script: PL/pgSQL function bodies contain semicolons.
+                statement.execute(new String(v3.readAllBytes(), StandardCharsets.UTF_8));
+            }
         }
     }
 
@@ -213,6 +219,138 @@ class PgTicketBookingStoreTest {
         } finally {
             pool.shutdownNow();
         }
+    }
+
+
+    @Test
+    void lateVerifiedPaymentIsRecordedForReconciliationWithoutReopeningBooking() throws Exception {
+        inventory("tenant-a", "event-a", "general", 2);
+        var held = service.hold(request("tenant-a", "event-a", "general", "key-late", 1));
+        Instant lateAt = held.expiresAt().plusSeconds(30);
+        var lateService = new TicketBookingService(store, Clock.fixed(lateAt, ZoneOffset.UTC),
+                Duration.ofMinutes(10), (booking, reference) -> new VerifiedPayment(
+                        booking.tenantId(), booking.bookingId(), "TEST_PROVIDER", reference,
+                        "late-verification", booking.totalAmount(), booking.currency(), lateAt));
+
+        assertThatThrownBy(() -> lateService.confirm("tenant-a", held.bookingId(), "late-provider-ref"))
+                .isInstanceOf(TicketBookingException.class)
+                .satisfies(error -> assertThat(((TicketBookingException) error).code())
+                        .isEqualTo(TicketBookingException.Code.PAYMENT_RECONCILIATION_REQUIRED));
+        assertThat(store.findBooking("tenant-a", held.bookingId()).status()).isEqualTo("EXPIRED");
+
+        try (var c = dataSource.getConnection();
+             var s = c.prepareStatement("""
+                     SELECT status, reason, amount, currency
+                     FROM event_ticket_payment_reconciliation
+                     WHERE tenant_id = ? AND payment_provider = ? AND payment_reference = ?
+                     """)) {
+            s.setString(1, "tenant-a");
+            s.setString(2, "TEST_PROVIDER");
+            s.setString(3, "late-provider-ref");
+            try (var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getString("status")).isEqualTo("REQUIRES_REVIEW");
+                assertThat(r.getString("reason")).isEqualTo("booking_expired");
+                assertThat(r.getBigDecimal("amount")).isEqualByComparingTo(held.totalAmount());
+                assertThat(r.getString("currency")).isEqualTo(held.currency());
+            }
+        }
+    }
+
+    @Test
+    void bookingStatusChangesAreRecordedInAppendOnlyAudit() throws Exception {
+        inventory("tenant-a", "event-a", "general", 2);
+        var held = service.hold(request("tenant-a", "event-a", "general", "key-audit", 1));
+        service.release("tenant-a", held.bookingId(), "customer requested cancellation");
+
+        try (var c = dataSource.getConnection();
+             var s = c.prepareStatement("""
+                     SELECT previous_status, new_status, reason, actor_id, transition_source, correlation_id
+                     FROM event_ticket_booking_audit
+                     WHERE tenant_id = ? AND booking_id = ?
+                     ORDER BY audit_id
+                     """)) {
+            s.setString(1, "tenant-a");
+            s.setObject(2, held.bookingId());
+            try (var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getString("previous_status")).isNull();
+                assertThat(r.getString("new_status")).isEqualTo("HELD");
+                assertThat(r.getString("reason")).isEqualTo("booking_created");
+                assertThat(r.getString("actor_id")).isEqualTo("actor-1");
+                assertThat(r.getString("transition_source")).isEqualTo("BOOKING_REQUEST");
+                assertThat(r.getString("correlation_id")).isEqualTo("correlation-1");
+                assertThat(r.next()).isTrue();
+                assertThat(r.getString("previous_status")).isEqualTo("HELD");
+                assertThat(r.getString("new_status")).isEqualTo("RELEASED");
+                assertThat(r.getString("reason")).isEqualTo("customer requested cancellation");
+                assertThat(r.getString("transition_source")).isEqualTo("RELEASE_COMMAND");
+                assertThat(r.next()).isFalse();
+            }
+        }
+        assertThatThrownBy(() -> {
+            try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
+                    UPDATE event_ticket_booking_audit SET reason = 'tampered'
+                    WHERE tenant_id = ? AND booking_id = ?
+                    """)) {
+                s.setString(1, "tenant-a");
+                s.setObject(2, held.bookingId());
+                s.executeUpdate();
+            }
+        }).isInstanceOf(java.sql.SQLException.class)
+                .hasMessageContaining("append-only");
+    }
+
+    @Test
+    void paymentReconciliationReferenceIsIdempotentButCannotBeRebound() {
+        inventory("tenant-a", "event-a", "general", 3);
+        var first = service.hold(request("tenant-a", "event-a", "general", "key-one", 1));
+        var second = service.hold(request("tenant-a", "event-a", "general", "key-two", 1));
+        store.release("tenant-a", first.bookingId(), "payment arrived after release", NOW);
+        store.release("tenant-a", second.bookingId(), "payment arrived after release", NOW);
+        VerifiedPayment firstPayment = payment(first, "reconciliation-duplicate");
+        store.recordUnappliedPayment(firstPayment, "booking_released", NOW);
+        store.recordUnappliedPayment(firstPayment, "booking_released", NOW.plusSeconds(1));
+
+        assertThatThrownBy(() -> store.recordUnappliedPayment(
+                payment(second, "reconciliation-duplicate"), "booking_released", NOW))
+                .isInstanceOf(TicketBookingException.class)
+                .hasMessageContaining("different reconciliation facts");
+    }
+
+
+    @Test
+    void paymentReconciliationCanBeResolvedIdempotently() throws Exception {
+        inventory("tenant-a", "event-a", "general", 2);
+        var booking = service.hold(request("tenant-a", "event-a", "general", "key-resolve", 1));
+        store.release("tenant-a", booking.bookingId(), "payment arrived after release", NOW);
+        store.recordUnappliedPayment(payment(booking, "provider-ref-resolve"), "booking_released", NOW);
+
+        store.resolvePaymentReconciliation("tenant-a", "TEST_PROVIDER", "provider-ref-resolve",
+                "finance-case-42", "refund completed", NOW.plusSeconds(60));
+        store.resolvePaymentReconciliation("tenant-a", "TEST_PROVIDER", "provider-ref-resolve",
+                "finance-case-42", "refund completed", NOW.plusSeconds(120));
+
+        try (var c = dataSource.getConnection();
+             var s = c.prepareStatement("""
+                     SELECT status, resolution_reference, resolution_reason
+                     FROM event_ticket_payment_reconciliation
+                     WHERE tenant_id = ? AND payment_provider = ? AND payment_reference = ?
+                     """)) {
+            s.setString(1, "tenant-a");
+            s.setString(2, "TEST_PROVIDER");
+            s.setString(3, "provider-ref-resolve");
+            try (var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getString("status")).isEqualTo("RESOLVED");
+                assertThat(r.getString("resolution_reference")).isEqualTo("finance-case-42");
+                assertThat(r.getString("resolution_reason")).isEqualTo("refund completed");
+            }
+        }
+        assertThatThrownBy(() -> store.resolvePaymentReconciliation("tenant-a", "TEST_PROVIDER",
+                "provider-ref-resolve", "different-case", "different decision", NOW.plusSeconds(180)))
+                .isInstanceOf(TicketBookingException.class)
+                .hasMessageContaining("already resolved differently");
     }
 
     private boolean attemptTransition(Runnable transition) {
