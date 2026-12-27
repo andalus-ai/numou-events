@@ -147,8 +147,15 @@ public final class PgTicketBookingStore implements TicketBookingStore {
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
             try {
-                BookingSnapshot initial = find(c, tenant, bookingId, true);
-                lockInventory(c, tenant, initial.eventId(), initial.productId());
+                // Read immutable booking references without locking, then acquire locks in the
+                // global order: inventory row first, booking row second. release() and hold()
+                // use this same order; reversing it here can deadlock under concurrent requests.
+                BookingSnapshot initial = find(c, tenant, bookingId, false);
+                InventoryRow inventory = lockInventory(c, tenant, initial.eventId(), initial.productId());
+                if (inventory == null) {
+                    throw new TicketBookingException(Code.INVENTORY_NOT_FOUND,
+                            "ticket product inventory was not found for booking");
+                }
                 BookingSnapshot current = find(c, tenant, bookingId, true);
                 if ("CONFIRMED".equals(current.status())) {
                     if (!reference.equals(current.paymentReference())) {
