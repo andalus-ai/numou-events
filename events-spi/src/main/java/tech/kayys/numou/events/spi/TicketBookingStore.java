@@ -18,6 +18,10 @@ public interface TicketBookingStore {
     /** Persist a verified payment that cannot be applied to its booking; never reopens the booking. */
     void recordUnappliedPayment(VerifiedPayment payment, String reason, Instant observedAt);
 
+    /** Mark an Events-side reconciliation item resolved after Finance completes its authoritative decision. */
+    void resolvePaymentReconciliation(String tenantId, String paymentProvider, String paymentReference,
+                                      String resolutionReference, String resolutionReason, Instant resolvedAt);
+
     BookingSnapshot release(String tenantId, UUID bookingId, String reason, Instant now);
 
     int expireDueHolds(Instant now, int limit);
