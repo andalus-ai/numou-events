@@ -234,6 +234,66 @@ public final class PgTicketBookingStore implements TicketBookingStore {
         }
     }
 
+
+    @Override
+    public void recordUnappliedPayment(VerifiedPayment payment, String reason, Instant observedAt) {
+        Objects.requireNonNull(payment, "payment");
+        String reconciliationReason = required(reason, "reason");
+        Objects.requireNonNull(observedAt, "observedAt");
+        if (reconciliationReason.length() > 500) throw new IllegalArgumentException("reason is too long");
+        String insert = """
+                INSERT INTO event_ticket_payment_reconciliation
+                    (tenant_id, booking_id, payment_provider, payment_reference, payment_verification_id,
+                     amount, currency, payment_verified_at, observed_at, status, reason)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'REQUIRES_REVIEW', ?)
+                ON CONFLICT (tenant_id, payment_provider, payment_reference) DO NOTHING
+                """;
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try {
+                try (PreparedStatement s = c.prepareStatement(insert)) {
+                    s.setString(1, payment.tenantId());
+                    s.setObject(2, payment.bookingId());
+                    s.setString(3, payment.provider());
+                    s.setString(4, payment.reference());
+                    s.setString(5, payment.verificationId());
+                    s.setBigDecimal(6, payment.amount());
+                    s.setString(7, payment.currency());
+                    s.setTimestamp(8, Timestamp.from(payment.verifiedAt()));
+                    s.setTimestamp(9, Timestamp.from(observedAt));
+                    s.setString(10, reconciliationReason);
+                    s.executeUpdate();
+                }
+                try (PreparedStatement s = c.prepareStatement("""
+                        SELECT booking_id, amount, currency
+                        FROM event_ticket_payment_reconciliation
+                        WHERE tenant_id = ? AND payment_provider = ? AND payment_reference = ?
+                        """)) {
+                    s.setString(1, payment.tenantId());
+                    s.setString(2, payment.provider());
+                    s.setString(3, payment.reference());
+                    try (ResultSet r = s.executeQuery()) {
+                        if (!r.next()
+                                || !payment.bookingId().equals(r.getObject("booking_id", UUID.class))
+                                || payment.amount().compareTo(r.getBigDecimal("amount")) != 0
+                                || !payment.currency().equals(r.getString("currency"))) {
+                            throw new TicketBookingException(Code.INVALID_PAYMENT_REFERENCE,
+                                    "payment reference is already recorded with different reconciliation facts");
+                        }
+                    }
+                }
+                c.commit();
+            } catch (RuntimeException | SQLException e) {
+                rollback(c, e);
+                if (e instanceof TicketBookingException t) throw t;
+                if (e instanceof SQLException sql) throw persistence("Unable to record payment reconciliation", sql);
+                throw (RuntimeException) e;
+            }
+        } catch (SQLException e) {
+            throw persistence("Unable to open payment reconciliation transaction", e);
+        }
+    }
+
     @Override
     public BookingSnapshot release(String tenantId, UUID bookingId, String reason, Instant now) {
         String tenant = required(tenantId, "tenantId");
