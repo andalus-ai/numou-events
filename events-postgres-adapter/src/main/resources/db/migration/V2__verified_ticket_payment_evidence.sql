@@ -7,7 +7,7 @@ ALTER TABLE event_ticket_booking
 ALTER TABLE event_ticket_booking
     ADD CONSTRAINT ck_event_ticket_booking_payment_evidence
     CHECK (
-        (status <> 'CONFIRMED')
+        (payment_provider IS NULL AND payment_verification_id IS NULL AND payment_verified_at IS NULL)
         OR (
             payment_provider IS NOT NULL
             AND payment_verification_id IS NOT NULL
