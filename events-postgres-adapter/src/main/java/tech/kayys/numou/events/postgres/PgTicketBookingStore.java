@@ -163,10 +163,13 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                 if ("CONFIRMED".equals(current.status())) {
                     if (!reference.equals(current.paymentReference())
                             || !payment.provider().equals(current.paymentProvider())
-                            || !payment.verificationId().equals(current.paymentVerificationId())) {
+                            || current.totalAmount().compareTo(payment.amount()) != 0
+                            || !current.currency().equals(payment.currency())) {
                         throw new TicketBookingException(Code.INVALID_PAYMENT_REFERENCE,
                                 "booking is already confirmed against different payment evidence");
                     }
+                    // Keep the original verification provenance; a repeated trusted lookup may have
+                    // a new verification-attempt ID while referring to the same provider transaction.
                     c.commit();
                     return current;
                 }
