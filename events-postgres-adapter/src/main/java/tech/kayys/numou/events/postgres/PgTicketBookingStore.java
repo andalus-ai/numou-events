@@ -548,14 +548,15 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                               Instant now, String paymentReference, BookingTransitionContext context) throws SQLException {
         try (PreparedStatement s = c.prepareStatement("""
                 UPDATE event_ticket_booking SET status = ?, updated_at = ?,
-                    payment_reference = COALESCE(?, payment_reference), release_reason = COALESCE(?, release_reason),
+                    payment_reference = COALESCE(?, payment_reference),
+                    release_reason = CASE WHEN ? = 'RELEASED' THEN COALESCE(?, release_reason) ELSE release_reason END,
                     transition_actor_id = ?, transition_correlation_id = ?, transition_source = ?, transition_reason = ?
                 WHERE tenant_id = ? AND booking_id = ?
                 """)) {
             s.setString(1, status); s.setTimestamp(2, Timestamp.from(now)); s.setString(3, paymentReference);
-            s.setString(4, context.reason()); s.setString(5, context.actorId());
-            s.setString(6, context.correlationId()); s.setString(7, context.source().name());
-            s.setString(8, context.reason()); s.setString(9, tenant); s.setObject(10, bookingId);
+             s.setString(4, status); s.setString(5, context.reason()); s.setString(6, context.actorId());
+            s.setString(7, context.correlationId()); s.setString(8, context.source().name());
+            s.setString(9, context.reason()); s.setString(10, tenant); s.setObject(11, bookingId);
             s.executeUpdate();
         }
     }
