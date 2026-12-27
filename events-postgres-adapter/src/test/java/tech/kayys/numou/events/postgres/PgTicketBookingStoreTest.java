@@ -234,8 +234,8 @@ class PgTicketBookingStoreTest {
 
         assertThatThrownBy(() -> lateService.confirm("tenant-a", held.bookingId(), "late-provider-ref"))
                 .isInstanceOf(TicketBookingException.class)
-                .extracting(e -> ((TicketBookingException) e).code())
-                .isEqualTo(TicketBookingException.Code.PAYMENT_RECONCILIATION_REQUIRED);
+                .satisfies(error -> assertThat(((TicketBookingException) error).code())
+                        .isEqualTo(TicketBookingException.Code.PAYMENT_RECONCILIATION_REQUIRED));
         assertThat(store.findBooking("tenant-a", held.bookingId()).status()).isEqualTo("EXPIRED");
 
         try (var c = dataSource.getConnection();
@@ -293,9 +293,11 @@ class PgTicketBookingStoreTest {
         inventory("tenant-a", "event-a", "general", 3);
         var first = service.hold(request("tenant-a", "event-a", "general", "key-one", 1));
         var second = service.hold(request("tenant-a", "event-a", "general", "key-two", 1));
+        store.release("tenant-a", first.bookingId(), "payment arrived after release", NOW);
+        store.release("tenant-a", second.bookingId(), "payment arrived after release", NOW);
         VerifiedPayment firstPayment = payment(first, "reconciliation-duplicate");
-        store.recordUnappliedPayment(firstPayment, "booking_expired", NOW);
-        store.recordUnappliedPayment(firstPayment, "booking_expired", NOW.plusSeconds(1));
+        store.recordUnappliedPayment(firstPayment, "booking_released", NOW);
+        store.recordUnappliedPayment(firstPayment, "booking_released", NOW.plusSeconds(1));
 
         assertThatThrownBy(() -> store.recordUnappliedPayment(
                 payment(second, "reconciliation-duplicate"), "booking_released", NOW))
