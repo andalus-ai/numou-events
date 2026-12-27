@@ -82,6 +82,7 @@ class PgTicketBookingStoreTest {
                     CREATE TABLE event_ticket_outbox_test (
                         entry_id UUID PRIMARY KEY,
                         event_id UUID NOT NULL,
+                        payload_event_id UUID NOT NULL,
                         tenant_id UUID NOT NULL,
                         event_type VARCHAR(200) NOT NULL,
                         booking_id UUID NOT NULL,
@@ -125,6 +126,28 @@ class PgTicketBookingStoreTest {
     }
 
     @Test
+    void confirmationOutboxFailureRollsBackBookingAndInventoryAccounting() throws Exception {
+        inventory("tenant-a", "event-a", "general", 2);
+        var held = service.hold(request("tenant-a", "event-a", "general", "confirm-outbox-failure", 1));
+        var failingService = service(newStore(new TestOutboxAppender(true)), NOW, Duration.ofMinutes(10));
+
+        assertThatThrownBy(() -> failingService.confirm("tenant-a", held.bookingId(),
+                "verified-payment-fails-outbox", paymentContext()))
+                .isInstanceOf(TicketBookingException.class)
+                .hasMessageContaining("Unable to confirm ticket booking");
+
+        assertThat(store.findBooking("tenant-a", held.bookingId()).status()).isEqualTo("HELD");
+        try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
+                SELECT sold_quantity FROM event_ticket_inventory
+                WHERE tenant_id = 'tenant-a' AND event_id = 'event-a' AND product_id = 'general'
+                """); var r = s.executeQuery()) {
+            assertThat(r.next()).isTrue();
+            assertThat(r.getInt(1)).isZero();
+        }
+        assertThat(outboxCount(held.bookingId())).isEqualTo(1);
+    }
+
+    @Test
     void outboxAppendFailureRollsBackBookingAndIdempotencyTogether() throws Exception {
         inventory("tenant-a", "event-a", "general", 2);
         var failingService = service(newStore(new TestOutboxAppender(true)), NOW, Duration.ofMinutes(10));
@@ -141,6 +164,14 @@ class PgTicketBookingStoreTest {
             assertThat(r.getInt("bookings")).isZero();
             assertThat(r.getInt("idempotency")).isZero();
             assertThat(r.getInt("outbox")).isZero();
+        }
+    }
+
+    private int outboxCount(UUID bookingId) throws Exception {
+        try (var c = dataSource.getConnection(); var s = c.prepareStatement(
+                "SELECT count(*) FROM event_ticket_outbox_test WHERE booking_id = ?")) {
+            s.setObject(1, bookingId);
+            try (var r = s.executeQuery()) { r.next(); return r.getInt(1); }
         }
     }
 
@@ -543,23 +574,24 @@ class PgTicketBookingStoreTest {
         public void append(Connection connection, List<OutboxEntry> entries) throws SQLException {
             try (PreparedStatement statement = connection.prepareStatement("""
                     INSERT INTO event_ticket_outbox_test
-                        (entry_id, event_id, tenant_id, event_type, booking_id, previous_status,
+                        (entry_id, event_id, payload_event_id, tenant_id, event_type, booking_id, previous_status,
                          new_status, actor_id, correlation_id, occurred_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """)) {
                 for (OutboxEntry entry : entries) {
                     var metadata = entry.envelope().metadata();
                     var event = (TicketBookingLifecycleChanged) entry.envelope().payload();
                     statement.setObject(1, entry.entryId());
                     statement.setObject(2, metadata.eventId().value());
-                    statement.setObject(3, metadata.tenantId());
-                    statement.setString(4, entry.envelope().eventType());
-                    statement.setObject(5, event.bookingId());
-                    statement.setString(6, event.previousStatus());
-                    statement.setString(7, event.newStatus());
-                    statement.setString(8, event.actorId());
-                    statement.setString(9, metadata.correlationId().value());
-                    statement.setTimestamp(10, java.sql.Timestamp.from(event.occurredAt()));
+                    statement.setObject(3, event.eventId());
+                    statement.setObject(4, metadata.tenantId());
+                    statement.setString(5, entry.envelope().eventType());
+                    statement.setObject(6, event.bookingId());
+                    statement.setString(7, event.previousStatus());
+                    statement.setString(8, event.newStatus());
+                    statement.setString(9, event.actorId());
+                    statement.setString(10, metadata.correlationId().value());
+                    statement.setTimestamp(11, java.sql.Timestamp.from(event.occurredAt()));
                     statement.executeUpdate();
                 }
             }
