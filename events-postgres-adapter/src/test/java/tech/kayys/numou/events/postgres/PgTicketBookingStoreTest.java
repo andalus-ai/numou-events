@@ -150,7 +150,7 @@ class PgTicketBookingStoreTest {
         inventory("tenant-a", "event-a", "general", 2);
         var held = service.hold(request("tenant-a", "event-a", "general", "key-1", 2));
         var confirmed = service.confirm("tenant-a", held.bookingId(), "verified-payment-1", paymentContext());
-        var replay = service.confirm("tenant-a", held.bookingId(), "verified-payment-1");
+        var replay = service.confirm("tenant-a", held.bookingId(), "verified-payment-1", paymentContext());
 
         assertThat(confirmed.status()).isEqualTo("CONFIRMED");
         assertThat(replay.status()).isEqualTo("CONFIRMED");
@@ -243,6 +243,21 @@ class PgTicketBookingStoreTest {
                 .satisfies(error -> assertThat(((TicketBookingException) error).code())
                         .isEqualTo(TicketBookingException.Code.PAYMENT_RECONCILIATION_REQUIRED));
         assertThat(store.findBooking("tenant-a", held.bookingId()).status()).isEqualTo("EXPIRED");
+        try (var c = dataSource.getConnection(); var s = c.prepareStatement("""
+                SELECT actor_id, correlation_id, transition_source, reason
+                FROM event_ticket_booking_audit WHERE tenant_id = ? AND booking_id = ?
+                  AND new_status = 'EXPIRED'
+                """)) {
+            s.setString(1, "tenant-a");
+            s.setObject(2, held.bookingId());
+            try (var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getString("actor_id")).isEqualTo("service:events-booking-maintenance");
+                assertThat(r.getString("correlation_id")).isEqualTo("correlation-payment");
+                assertThat(r.getString("transition_source")).isEqualTo("SYSTEM_EXPIRY");
+                assertThat(r.getString("reason")).isEqualTo("hold_expired");
+            }
+        }
 
         try (var c = dataSource.getConnection();
              var s = c.prepareStatement("""
@@ -290,7 +305,9 @@ class PgTicketBookingStoreTest {
                 assertThat(r.getString("previous_status")).isEqualTo("HELD");
                 assertThat(r.getString("new_status")).isEqualTo("RELEASED");
                 assertThat(r.getString("reason")).isEqualTo("customer requested cancellation");
-                assertThat(r.getString("transition_source")).isEqualTo("RELEASE_COMMAND");
+                assertThat(r.getString("actor_id")).isEqualTo("actor-release");
+                assertThat(r.getString("correlation_id")).isEqualTo("correlation-release");
+                assertThat(r.getString("transition_source")).isEqualTo("USER_COMMAND");
                 assertThat(r.next()).isFalse();
             }
         }
