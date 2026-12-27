@@ -10,6 +10,7 @@ CREATE TABLE event_ticket_booking_audit (
     previous_status VARCHAR(16),
     new_status VARCHAR(16) NOT NULL,
     actor_id VARCHAR(200) NOT NULL,
+    transition_source VARCHAR(32) NOT NULL,
     correlation_id VARCHAR(200) NOT NULL,
     reason VARCHAR(500) NOT NULL,
     occurred_at TIMESTAMPTZ NOT NULL,
@@ -29,20 +30,25 @@ BEGIN
     IF TG_OP = 'INSERT' THEN
         INSERT INTO event_ticket_booking_audit
             (tenant_id, booking_id, event_id, product_id, previous_status, new_status,
-             actor_id, correlation_id, reason, occurred_at, payment_provider,
+             actor_id, transition_source, correlation_id, reason, occurred_at, payment_provider,
              payment_reference, payment_verification_id)
         VALUES
             (NEW.tenant_id, NEW.booking_id, NEW.event_id, NEW.product_id, NULL, NEW.status,
-             NEW.actor_id, NEW.correlation_id, 'booking_created', NEW.created_at,
+             NEW.actor_id, 'BOOKING_REQUEST', NEW.correlation_id, 'booking_created', NEW.created_at,
              NEW.payment_provider, NEW.payment_reference, NEW.payment_verification_id);
     ELSIF OLD.status IS DISTINCT FROM NEW.status THEN
         INSERT INTO event_ticket_booking_audit
             (tenant_id, booking_id, event_id, product_id, previous_status, new_status,
-             actor_id, correlation_id, reason, occurred_at, payment_provider,
+             actor_id, transition_source, correlation_id, reason, occurred_at, payment_provider,
              payment_reference, payment_verification_id)
         VALUES
             (NEW.tenant_id, NEW.booking_id, NEW.event_id, NEW.product_id, OLD.status, NEW.status,
-             NEW.actor_id, NEW.correlation_id,
+             NEW.actor_id,
+             CASE NEW.status WHEN 'CONFIRMED' THEN 'FINANCE_VERIFICATION'
+                             WHEN 'EXPIRED' THEN 'SYSTEM_EXPIRY'
+                             WHEN 'RELEASED' THEN 'RELEASE_COMMAND'
+                             ELSE 'SYSTEM' END,
+             NEW.correlation_id,
              COALESCE(NEW.release_reason,
                  CASE NEW.status WHEN 'CONFIRMED' THEN 'payment_confirmed'
                                  WHEN 'EXPIRED' THEN 'hold_expired'
