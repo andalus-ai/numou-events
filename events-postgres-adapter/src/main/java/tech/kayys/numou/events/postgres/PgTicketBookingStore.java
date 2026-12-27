@@ -8,6 +8,14 @@ import tech.kayys.numou.events.spi.TicketBookingStore.BookingSnapshot;
 import tech.kayys.numou.events.spi.TicketBookingStore.HoldCommand;
 import tech.kayys.numou.events.spi.TicketBookingStore.Inventory;
 import tech.kayys.numou.events.spi.VerifiedPayment;
+import tech.kayys.numou.events.spi.TenantUuidResolver;
+import tech.kayys.numou.events.domain.TicketBookingLifecycleChanged;
+import tech.kayys.numou.event.domain.EventEnvelope;
+import tech.kayys.numou.event.domain.identifier.EventId;
+import tech.kayys.numou.event.domain.identifier.CorrelationId;
+import tech.kayys.numou.event.domain.valueobject.EventMetadata;
+import tech.kayys.numou.reliability.outbox.OutboxEntry;
+import tech.kayys.numou.reliability.spi.port.JdbcOutboxAppendPort;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
@@ -28,9 +36,14 @@ import java.util.UUID;
  */
 public final class PgTicketBookingStore implements TicketBookingStore {
     private final DataSource dataSource;
+    private final JdbcOutboxAppendPort outbox;
+    private final TenantUuidResolver tenantUuidResolver;
 
-    public PgTicketBookingStore(DataSource dataSource) {
+    public PgTicketBookingStore(DataSource dataSource, JdbcOutboxAppendPort outbox,
+                                TenantUuidResolver tenantUuidResolver) {
         this.dataSource = Objects.requireNonNull(dataSource, "dataSource");
+        this.outbox = Objects.requireNonNull(outbox, "outbox");
+        this.tenantUuidResolver = Objects.requireNonNull(tenantUuidResolver, "tenantUuidResolver");
     }
 
     @Override
@@ -84,7 +97,7 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                     throw new TicketBookingException(Code.INSUFFICIENT_INVENTORY, "quantity exceeds per-order limit");
                 }
 
-                expireProductHolds(c, command.tenantId(), command.eventId(), command.productId(), command.createdAt(), command.correlationId());
+                // Expiry is performed by the bounded expiry worker so every status transition has an outbox fact.
                 int activeHeld = activeHeldQuantity(c, command.tenantId(), command.eventId(),
                         command.productId(), command.createdAt());
                 if (inventory.capacity - inventory.soldQuantity - activeHeld < command.quantity()) {
@@ -118,6 +131,10 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                     s.setTimestamp(16, Timestamp.from(command.createdAt()));
                     s.executeUpdate();
                 }
+                BigDecimal total = inventory.unitPrice.multiply(BigDecimal.valueOf(command.quantity()));
+                appendLifecycleEvent(c, command.tenantId(), command.actorId(), command.correlationId(),
+                        command.bookingId(), command.eventId(), command.productId(), null, "HELD",
+                        command.quantity(), total, inventory.currency, command.createdAt(), "booking_created");
                 c.commit();
                 return find(command.tenantId(), command.bookingId());
             } catch (RuntimeException | SQLException e) {
@@ -185,8 +202,11 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                             "verified payment amount or currency does not match booking");
                 }
                 if (!now.isBefore(current.expiresAt())) {
-                    updateStatus(c, tenant, bookingId, "EXPIRED", now, null,
-                            systemExpiryContext(context.correlationId()));
+                    BookingTransitionContext expiryContext = systemExpiryContext(context.correlationId());
+                    updateStatus(c, tenant, bookingId, "EXPIRED", now, null, expiryContext);
+                    appendLifecycleEvent(c, tenant, expiryContext.actorId(), expiryContext.correlationId(),
+                            current.bookingId(), current.eventId(), current.productId(), current.status(), "EXPIRED",
+                            current.quantity(), current.totalAmount(), current.currency(), now, expiryContext.reason());
                     c.commit();
                     throw new TicketBookingException(Code.INVALID_BOOKING_STATE,
                             "booking hold expired before payment confirmation");
@@ -226,6 +246,9 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                     if (s.executeUpdate() != 1) throw new TicketBookingException(Code.INSUFFICIENT_INVENTORY,
                             "inventory capacity changed before confirmation");
                 }
+                appendLifecycleEvent(c, tenant, context.actorId(), context.correlationId(),
+                        current.bookingId(), current.eventId(), current.productId(), "HELD", "CONFIRMED",
+                        current.quantity(), current.totalAmount(), current.currency(), now, context.reason());
                 c.commit();
                 return find(tenant, bookingId);
             } catch (RuntimeException | SQLException e) {
@@ -422,6 +445,9 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                             "only a held booking can be released; refund workflow is separate");
                 }
                 updateStatus(c, tenant, bookingId, "RELEASED", now, null, context);
+                appendLifecycleEvent(c, tenant, context.actorId(), context.correlationId(),
+                        current.bookingId(), current.eventId(), current.productId(), current.status(), "RELEASED",
+                        current.quantity(), current.totalAmount(), current.currency(), now, context.reason());
                 c.commit();
                 return find(tenant, bookingId);
             } catch (RuntimeException | SQLException e) {
@@ -451,18 +477,42 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                 UPDATE event_ticket_booking b SET status = 'EXPIRED', updated_at = ?, transition_actor_id = ?,
                     transition_correlation_id = ?, transition_source = ?, transition_reason = ?
                 FROM due WHERE b.tenant_id = due.tenant_id AND b.booking_id = due.booking_id
+                RETURNING b.tenant_id, b.booking_id, b.event_id, b.product_id, b.quantity,
+                          b.total_amount, b.currency, b.status
                 """;
-        try (Connection c = dataSource.getConnection(); PreparedStatement s = c.prepareStatement(sql)) {
-            s.setTimestamp(1, Timestamp.from(now));
-            s.setInt(2, limit);
-            s.setTimestamp(3, Timestamp.from(now));
-            s.setString(4, context.actorId());
-            s.setString(5, context.correlationId());
-            s.setString(6, context.source().name());
-            s.setString(7, context.reason());
-            return s.executeUpdate();
+        try (Connection c = dataSource.getConnection()) {
+            c.setAutoCommit(false);
+            try (PreparedStatement s = c.prepareStatement(sql)) {
+                s.setTimestamp(1, Timestamp.from(now));
+                s.setInt(2, limit);
+                s.setTimestamp(3, Timestamp.from(now));
+                s.setString(4, context.actorId());
+                s.setString(5, context.correlationId());
+                s.setString(6, context.source().name());
+                s.setString(7, context.reason());
+                List<ExpiredBooking> expired = new ArrayList<>();
+                try (ResultSet rows = s.executeQuery()) {
+                    while (rows.next()) {
+                        expired.add(new ExpiredBooking(rows.getString("tenant_id"),
+                                rows.getObject("booking_id", UUID.class), rows.getString("event_id"),
+                                rows.getString("product_id"), rows.getInt("quantity"),
+                                rows.getBigDecimal("total_amount"), rows.getString("currency")));
+                    }
+                }
+                for (ExpiredBooking booking : expired) {
+                    appendLifecycleEvent(c, booking.tenantId(), context.actorId(), context.correlationId(),
+                            booking.bookingId(), booking.eventId(), booking.productId(), "HELD", "EXPIRED",
+                            booking.quantity(), booking.totalAmount(), booking.currency(), now, context.reason());
+                }
+                c.commit();
+                return expired.size();
+            } catch (RuntimeException | SQLException e) {
+                rollback(c, e);
+                if (e instanceof SQLException sqlFailure) throw persistence("Unable to expire due ticket holds", sqlFailure);
+                throw (RuntimeException) e;
+            }
         } catch (SQLException e) {
-            throw persistence("Unable to expire due ticket holds", e);
+            throw persistence("Unable to open expiry transaction", e);
         }
     }
 
@@ -519,20 +569,6 @@ public final class PgTicketBookingStore implements TicketBookingStore {
         }
     }
 
-    private void expireProductHolds(Connection c, String tenant, String event, String product,
-                                    Instant now, String correlationId) throws SQLException {
-        try (PreparedStatement s = c.prepareStatement("""
-                UPDATE event_ticket_booking SET status = 'EXPIRED', updated_at = ?,
-                    transition_actor_id = 'service:events-booking-maintenance',
-                    transition_correlation_id = ?, transition_source = 'SYSTEM_EXPIRY',
-                    transition_reason = 'hold_expired'
-                WHERE tenant_id = ? AND event_id = ? AND product_id = ? AND status = 'HELD' AND expires_at <= ?
-                """)) {
-            s.setTimestamp(1, Timestamp.from(now)); s.setString(2, correlationId);
-            s.setString(3, tenant); s.setString(4, event); s.setString(5, product);
-            s.setTimestamp(6, Timestamp.from(now)); s.executeUpdate();
-        }
-    }
 
     private int activeHeldQuantity(Connection c, String tenant, String event, String product, Instant now) throws SQLException {
         try (PreparedStatement s = c.prepareStatement("""
@@ -559,6 +595,22 @@ public final class PgTicketBookingStore implements TicketBookingStore {
             s.setString(9, context.reason()); s.setString(10, tenant); s.setObject(11, bookingId);
             s.executeUpdate();
         }
+    }
+
+    private void appendLifecycleEvent(Connection connection, String tenantId, String actorId,
+                                       String correlationId, UUID bookingId, String eventId, String productId,
+                                       String previousStatus, String newStatus, int quantity, BigDecimal totalAmount,
+                                       String currency, Instant occurredAt, String reason) throws SQLException {
+        UUID tenantUuid = Objects.requireNonNull(tenantUuidResolver.resolveTenantUuid(tenantId),
+                "tenant UUID resolver returned null");
+        UUID eventOccurrenceId = UUID.randomUUID();
+        var payload = new TicketBookingLifecycleChanged(eventOccurrenceId, bookingId, eventId, productId,
+                previousStatus, newStatus, quantity, totalAmount, currency, occurredAt, reason);
+        var metadata = new EventMetadata(EventId.of(eventOccurrenceId), CorrelationId.of(correlationId), null,
+                tenantUuid, null, actorId, occurredAt.toString(), null);
+        var envelope = EventEnvelope.of(metadata, payload);
+        var entry = new OutboxEntry(UUID.randomUUID(), envelope, occurredAt, occurredAt, 0, false, null);
+        outbox.append(connection, List.of(entry));
     }
 
     private static void requireSource(BookingTransitionContext context, BookingTransitionContext.Source expected) {
@@ -617,6 +669,9 @@ public final class PgTicketBookingStore implements TicketBookingStore {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " must not be blank");
         return value.trim();
     }
+
+    private record ExpiredBooking(String tenantId, UUID bookingId, String eventId, String productId,
+                                  int quantity, BigDecimal totalAmount, String currency) { }
 
     private record InventoryRow(String currency, BigDecimal unitPrice, int capacity, int soldQuantity, int maxPerOrder) { }
 }

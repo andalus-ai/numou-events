@@ -88,7 +88,10 @@ All operations must be safe under retries and concurrent instances. Java synchro
 
 - Use stable IDs and versioned contracts at capability boundaries.
 - Include tenant, actor/service identity, correlation and causation metadata where appropriate.
-- Use a shared transactional outbox contract when publishing state changes that must not be lost between database commit and broker publication. Queue currently owns its own queue-specific outbox contract and storage; it is not a shared infrastructure API and Events must not depend on Queue or copy its capability-owned implementation. No reusable shared Numou outbox contract was found during this phase, so Events must not claim broker publication reliability until the platform extracts a neutral contract into shared infrastructure.
+- Use the canonical Numou Core Reliability contracts (`numou-reliability-spi` / `JdbcOutboxAppendPort`) and Event envelope (`numou-event-domain`) for lifecycle publication. Do not create an Events-specific outbox or depend on Queue's capability-owned outbox.
+- `PgTicketBookingStore` appends `TicketBookingLifecycleChanged` through the shared JDBC append port using the same caller-owned PostgreSQL connection and transaction as the booking mutation. If append fails, the booking mutation, inventory update, audit trigger, and outbox insert must all roll back together.
+- The host composition must provide the shared `JdbcOutboxAppendPort` implementation from Core Reliability and apply Core Reliability migrations V100-V102 to the same database. The host must register the `events.ticket-booking.lifecycle-changed` payload with the shared event serializer registry and configure the delivery relay/broker adapter.
+- Events tenant keys are currently opaque strings; `TenantUuidResolver` must resolve them through the authoritative Numou Tenancy mapping to the canonical tenant UUID. Never derive tenant UUIDs from client-controlled tenant strings. Missing or ambiguous mappings fail the transaction.
 - Consumers must be idempotent and tolerate duplicate/out-of-order delivery.
 - Keep broker selection and delivery guarantees in shared infrastructure, not in the Events domain.
 - Avoid synchronous cross-capability database access.
@@ -118,7 +121,7 @@ All operations must be safe under retries and concurrent instances. Java synchro
 3. Extract cohesive domain types from the current large ticketing class; add registration and event lifecycle models.
 4. Add program/session scheduling and venue references with timezone-safe rules.
 5. Add durable admission credentials, scan records, audit and explicit re-entry policy.
-6. Extract a neutral transactional outbox contract into shared Numou infrastructure (using Queue's implementation as a design reference, not a dependency), then integrate versioned booking lifecycle contracts in Events. Do not create an Events-specific broker or depend on Queue's capability-owned outbox.
+6. Complete host composition for the shared Core Reliability outbox: wire the JDBC appender, authoritative tenant UUID resolver, event-type registry, Core migrations and relay worker; then add consumer inbox integration and contract-level delivery verification.
 7. Add optional inbound adapters and deployment profiles without coupling the domain to a runtime.
 
 Each phase should be independently reviewable and should preserve a working build.

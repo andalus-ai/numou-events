@@ -39,7 +39,7 @@ The current implementation is an early ticketing slice. The broader event-manage
 4. Enforce inventory capacity, idempotency and admission single-use atomically in durable storage across processes. In-memory synchronization is not a distributed guarantee.
 5. Treat payment confirmation as a verified result from the payment capability. A browser redirect or client assertion is not proof of payment.
 6. Keep refunds and financial ledger entries in Numou Finance. Events records the resulting booking/ticket lifecycle outcome.
-7. Emit integration events through an outbox or equivalent reliable publication boundary; do not publish before the owning transaction commits.
+7. Emit booking lifecycle events through Numou Core Reliability's `JdbcOutboxAppendPort` in the same transaction as booking state changes. The host must provide the canonical tenant UUID resolver, shared outbox adapter/migrations, event serializer registration, and relay worker.
 8. Keep external channel concerns (web, mobile, box office, kiosk, partner API) out of the domain.
 9. Prefer existing Numou foundation contracts for tenant, actor, money, errors, audit, correlation and idempotency. Do not introduce parallel generic abstractions.
 10. Add tests for domain invariants and adapter concurrency/transaction behavior before expanding the surface area.
@@ -52,7 +52,7 @@ This repository is a Maven multi-module project and expects the Numou framework 
 mvn -pl events-domain,events-spi,events-application,events-postgres-adapter -am test
 ```
 
-PostgreSQL adapter integration tests should use Testcontainers and must not require a developer-managed database.
+PostgreSQL adapter integration tests should use Testcontainers and must not require a developer-managed database. The host runtime must include `numou-reliability-adapter` and apply Core Reliability migrations V100-V102 before enabling lifecycle event delivery.
 
 ## Architecture and contribution guidance
 
