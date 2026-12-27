@@ -15,6 +15,9 @@ public interface TicketBookingStore {
 
     BookingSnapshot confirm(VerifiedPayment payment, Instant now);
 
+    /** Persist a verified payment that cannot be applied to its booking; never reopens the booking. */
+    void recordUnappliedPayment(VerifiedPayment payment, String reason, Instant observedAt);
+
     BookingSnapshot release(String tenantId, UUID bookingId, String reason, Instant now);
 
     int expireDueHolds(Instant now, int limit);
