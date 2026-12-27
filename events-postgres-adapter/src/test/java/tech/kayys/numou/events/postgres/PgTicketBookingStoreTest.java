@@ -318,6 +318,41 @@ class PgTicketBookingStoreTest {
                 .hasMessageContaining("different reconciliation facts");
     }
 
+
+    @Test
+    void paymentReconciliationCanBeResolvedIdempotently() throws Exception {
+        inventory("tenant-a", "event-a", "general", 2);
+        var booking = service.hold(request("tenant-a", "event-a", "general", "key-resolve", 1));
+        store.release("tenant-a", booking.bookingId(), "payment arrived after release", NOW);
+        store.recordUnappliedPayment(payment(booking, "provider-ref-resolve"), "booking_released", NOW);
+
+        store.resolvePaymentReconciliation("tenant-a", "TEST_PROVIDER", "provider-ref-resolve",
+                "finance-case-42", "refund completed", NOW.plusSeconds(60));
+        store.resolvePaymentReconciliation("tenant-a", "TEST_PROVIDER", "provider-ref-resolve",
+                "finance-case-42", "refund completed", NOW.plusSeconds(120));
+
+        try (var c = dataSource.getConnection();
+             var s = c.prepareStatement("""
+                     SELECT status, resolution_reference, resolution_reason
+                     FROM event_ticket_payment_reconciliation
+                     WHERE tenant_id = ? AND payment_provider = ? AND payment_reference = ?
+                     """)) {
+            s.setString(1, "tenant-a");
+            s.setString(2, "TEST_PROVIDER");
+            s.setString(3, "provider-ref-resolve");
+            try (var r = s.executeQuery()) {
+                assertThat(r.next()).isTrue();
+                assertThat(r.getString("status")).isEqualTo("RESOLVED");
+                assertThat(r.getString("resolution_reference")).isEqualTo("finance-case-42");
+                assertThat(r.getString("resolution_reason")).isEqualTo("refund completed");
+            }
+        }
+        assertThatThrownBy(() -> store.resolvePaymentReconciliation("tenant-a", "TEST_PROVIDER",
+                "provider-ref-resolve", "different-case", "different decision", NOW.plusSeconds(180)))
+                .isInstanceOf(TicketBookingException.class)
+                .hasMessageContaining("already resolved differently");
+    }
+
     private boolean attemptTransition(Runnable transition) {
         try {
             transition.run();
