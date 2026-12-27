@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.concurrent.Callable;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import java.sql.Connection;
 import java.sql.PreparedStatement;
@@ -38,6 +39,11 @@ import tech.kayys.numou.reliability.spi.port.JdbcOutboxAppendPort;
 @Testcontainers(disabledWithoutDocker = true)
 class PgTicketBookingStoreTest {
     private static final Instant NOW = Instant.parse("2026-11-01T10:00:00Z");
+    private static final UUID TENANT_A_UUID = UUID.fromString("11111111-1111-4111-8111-111111111111");
+    private static final UUID TENANT_B_UUID = UUID.fromString("22222222-2222-4222-8222-222222222222");
+    private static final Map<String, UUID> AUTHORITATIVE_TENANT_IDS = Map.of(
+            "tenant-a", TENANT_A_UUID,
+            "tenant-b", TENANT_B_UUID);
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("postgres:16-alpine");
@@ -186,13 +192,39 @@ class PgTicketBookingStoreTest {
             try (var r = s.executeQuery()) {
                 assertThat(r.next()).isTrue();
                 assertThat(r.getObject("event_id", UUID.class)).isEqualTo(r.getObject("payload_event_id", UUID.class));
-                assertThat(r.getObject("tenant_id", UUID.class))
-                        .isEqualTo(UUID.nameUUIDFromBytes("numou-tenant:tenant-a".getBytes(StandardCharsets.UTF_8)));
+                assertThat(r.getObject("tenant_id", UUID.class)).isEqualTo(TENANT_A_UUID);
                 assertThat(r.getString("event_type")).isEqualTo(TicketBookingLifecycleChanged.TYPE);
                 assertThat(r.getString("previous_status")).isEqualTo(previousStatus);
                 assertThat(r.getString("new_status")).isEqualTo(newStatus);
                 assertThat(r.getString("actor_id")).isEqualTo(actorId);
                 assertThat(r.getString("correlation_id")).isEqualTo(correlationId);
+            }
+        }
+    }
+
+    @Test
+    void unresolvedTenantKeyFailsClosedAndRollsBackBookingAndIdempotency() throws Exception {
+        inventory("tenant-unknown", "event-unknown", "general", 2);
+
+        assertThatThrownBy(() -> service.hold(request(
+                "tenant-unknown", "event-unknown", "general", "unknown-tenant-key", 1)))
+                .isInstanceOf(IllegalArgumentException.class)
+                .hasMessageContaining("authoritative tenancy mapping");
+
+        try (var c = dataSource.getConnection(); var s = c.createStatement()) {
+            try (var bookings = s.executeQuery(
+                    "SELECT count(*) FROM event_ticket_booking WHERE tenant_id = 'tenant-unknown'")) {
+                assertThat(bookings.next()).isTrue();
+                assertThat(bookings.getLong(1)).isZero();
+            }
+            try (var idempotency = s.executeQuery(
+                    "SELECT count(*) FROM event_ticket_idempotency WHERE tenant_id = 'tenant-unknown'")) {
+                assertThat(idempotency.next()).isTrue();
+                assertThat(idempotency.getLong(1)).isZero();
+            }
+            try (var outboxRows = s.executeQuery("SELECT count(*) FROM event_ticket_outbox_test")) {
+                assertThat(outboxRows.next()).isTrue();
+                assertThat(outboxRows.getLong(1)).isZero();
             }
         }
     }
@@ -560,8 +592,13 @@ class PgTicketBookingStoreTest {
     }
 
     private static PgTicketBookingStore newStore(TestOutboxAppender appender) {
-        return new PgTicketBookingStore(dataSource, appender,
-                tenantId -> UUID.nameUUIDFromBytes(("numou-tenant:" + tenantId).getBytes(StandardCharsets.UTF_8)));
+        return new PgTicketBookingStore(dataSource, appender, tenantId -> {
+            UUID canonicalTenantId = AUTHORITATIVE_TENANT_IDS.get(tenantId);
+            if (canonicalTenantId == null) {
+                throw new IllegalArgumentException("tenant key is not present in the authoritative tenancy mapping");
+            }
+            return canonicalTenantId;
+        });
     }
 
     private static final class TestOutboxAppender implements JdbcOutboxAppendPort {
