@@ -490,19 +490,22 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                 s.setString(5, context.correlationId());
                 s.setString(6, context.source().name());
                 s.setString(7, context.reason());
-                int count = 0;
+                List<ExpiredBooking> expired = new ArrayList<>();
                 try (ResultSet rows = s.executeQuery()) {
                     while (rows.next()) {
-                        appendLifecycleEvent(c, rows.getString("tenant_id"), context.actorId(),
-                                context.correlationId(), rows.getObject("booking_id", UUID.class),
-                                rows.getString("event_id"), rows.getString("product_id"), "HELD", "EXPIRED",
-                                rows.getInt("quantity"), rows.getBigDecimal("total_amount"),
-                                rows.getString("currency"), now, context.reason());
-                        count++;
+                        expired.add(new ExpiredBooking(rows.getString("tenant_id"),
+                                rows.getObject("booking_id", UUID.class), rows.getString("event_id"),
+                                rows.getString("product_id"), rows.getInt("quantity"),
+                                rows.getBigDecimal("total_amount"), rows.getString("currency")));
                     }
                 }
+                for (ExpiredBooking booking : expired) {
+                    appendLifecycleEvent(c, booking.tenantId(), context.actorId(), context.correlationId(),
+                            booking.bookingId(), booking.eventId(), booking.productId(), "HELD", "EXPIRED",
+                            booking.quantity(), booking.totalAmount(), booking.currency(), now, context.reason());
+                }
                 c.commit();
-                return count;
+                return expired.size();
             } catch (RuntimeException | SQLException e) {
                 rollback(c, e);
                 if (e instanceof SQLException sqlFailure) throw persistence("Unable to expire due ticket holds", sqlFailure);
@@ -666,6 +669,9 @@ public final class PgTicketBookingStore implements TicketBookingStore {
         if (value == null || value.isBlank()) throw new IllegalArgumentException(field + " must not be blank");
         return value.trim();
     }
+
+    private record ExpiredBooking(String tenantId, UUID bookingId, String eventId, String productId,
+                                  int quantity, BigDecimal totalAmount, String currency) { }
 
     private record InventoryRow(String currency, BigDecimal unitPrice, int capacity, int soldQuantity, int maxPerOrder) { }
 }
