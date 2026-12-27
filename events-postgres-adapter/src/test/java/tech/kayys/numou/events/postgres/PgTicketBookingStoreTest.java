@@ -21,6 +21,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import tech.kayys.numou.events.application.TicketBookingService;
+import tech.kayys.numou.events.spi.BookingTransitionContext;
 import tech.kayys.numou.events.spi.TicketBookingException;
 import tech.kayys.numou.events.spi.TicketBookingStore.Inventory;
 import tech.kayys.numou.events.spi.TicketBookingStore.BookingSnapshot;
@@ -62,6 +63,11 @@ class PgTicketBookingStoreTest {
                 if (v3 == null) throw new IllegalStateException("booking audit migration resource is missing");
                 // Execute as one PostgreSQL script: PL/pgSQL function bodies contain semicolons.
                 statement.execute(new String(v3.readAllBytes(), StandardCharsets.UTF_8));
+            }
+            try (var v4 = PgTicketBookingStoreTest.class.getResourceAsStream(
+                    "/db/migration/V4__trusted_booking_transition_context.sql")) {
+                if (v4 == null) throw new IllegalStateException("trusted transition context migration resource is missing");
+                statement.execute(new String(v4.readAllBytes(), StandardCharsets.UTF_8));
             }
         }
     }
@@ -143,7 +149,7 @@ class PgTicketBookingStoreTest {
     void confirmationConsumesInventoryOnceAndSamePaymentReplayIsSafe() {
         inventory("tenant-a", "event-a", "general", 2);
         var held = service.hold(request("tenant-a", "event-a", "general", "key-1", 2));
-        var confirmed = service.confirm("tenant-a", held.bookingId(), "verified-payment-1");
+        var confirmed = service.confirm("tenant-a", held.bookingId(), "verified-payment-1", paymentContext());
         var replay = service.confirm("tenant-a", held.bookingId(), "verified-payment-1");
 
         assertThat(confirmed.status()).isEqualTo("CONFIRMED");
@@ -163,7 +169,7 @@ class PgTicketBookingStoreTest {
                         booking.tenantId(), booking.bookingId(), "TEST_PROVIDER", reference,
                         "bad-verification", new BigDecimal("1.00"), "USD", NOW));
 
-        assertThatThrownBy(() -> badVerifier.confirm("tenant-a", held.bookingId(), "payment-wrong-amount"))
+        assertThatThrownBy(() -> badVerifier.confirm("tenant-a", held.bookingId(), "payment-wrong-amount", paymentContext()))
                 .isInstanceOf(TicketBookingException.class)
                 .hasMessageContaining("does not match booking");
         assertThat(service.hold(request("tenant-a", "event-a", "general", "key-mismatch", 1)).status())
@@ -176,9 +182,9 @@ class PgTicketBookingStoreTest {
         var first = service.hold(request("tenant-a", "event-a", "general", "key-first", 1));
         var second = service.hold(request("tenant-a", "event-a", "general", "key-second", 1));
 
-        service.confirm("tenant-a", first.bookingId(), "provider-transaction-unique");
+        service.confirm("tenant-a", first.bookingId(), "provider-transaction-unique", paymentContext());
 
-        assertThatThrownBy(() -> service.confirm("tenant-a", second.bookingId(), "provider-transaction-unique"))
+        assertThatThrownBy(() -> service.confirm("tenant-a", second.bookingId(), "provider-transaction-unique", paymentContext()))
                 .isInstanceOf(TicketBookingException.class)
                 .hasMessageContaining("already been applied");
         assertThat(service.hold(request("tenant-a", "event-a", "general", "key-second", 1)).status())
@@ -190,7 +196,7 @@ class PgTicketBookingStoreTest {
         inventory("tenant-a", "event-a", "general", 2);
         var held = service.hold(request("tenant-a", "event-a", "general", "key-1", 1));
 
-        assertThatThrownBy(() -> store.confirm(payment(held, "verified-payment-late"),
+        assertThatThrownBy(() -> store.confirm(payment(held, "verified-payment-late"), paymentContext(),
                 held.expiresAt()))
                 .isInstanceOf(TicketBookingException.class)
                 .hasMessageContaining("expired");
@@ -205,9 +211,9 @@ class PgTicketBookingStoreTest {
         var pool = Executors.newFixedThreadPool(2);
         try {
             var confirm = pool.submit(() -> attemptTransition(() ->
-                    store.confirm(payment(held, "verified-payment-race"), NOW)));
+                    store.confirm(payment(held, "verified-payment-race"), paymentContext(), NOW)));
             var release = pool.submit(() -> attemptTransition(() ->
-                    store.release("tenant-a", held.bookingId(), "customer cancellation", NOW)));
+                    store.release("tenant-a", held.bookingId(), transitionContext("customer cancellation"), NOW)));
 
             boolean confirmWon = confirm.get(15, TimeUnit.SECONDS);
             boolean releaseWon = release.get(15, TimeUnit.SECONDS);
@@ -232,7 +238,7 @@ class PgTicketBookingStoreTest {
                         booking.tenantId(), booking.bookingId(), "TEST_PROVIDER", reference,
                         "late-verification", booking.totalAmount(), booking.currency(), lateAt));
 
-        assertThatThrownBy(() -> lateService.confirm("tenant-a", held.bookingId(), "late-provider-ref"))
+        assertThatThrownBy(() -> lateService.confirm("tenant-a", held.bookingId(), "late-provider-ref", paymentContext()))
                 .isInstanceOf(TicketBookingException.class)
                 .satisfies(error -> assertThat(((TicketBookingException) error).code())
                         .isEqualTo(TicketBookingException.Code.PAYMENT_RECONCILIATION_REQUIRED));
@@ -261,7 +267,7 @@ class PgTicketBookingStoreTest {
     void bookingStatusChangesAreRecordedInAppendOnlyAudit() throws Exception {
         inventory("tenant-a", "event-a", "general", 2);
         var held = service.hold(request("tenant-a", "event-a", "general", "key-audit", 1));
-        service.release("tenant-a", held.bookingId(), "customer requested cancellation");
+        service.release("tenant-a", held.bookingId(), transitionContext("customer requested cancellation"));
 
         try (var c = dataSource.getConnection();
              var s = c.prepareStatement("""
@@ -306,8 +312,8 @@ class PgTicketBookingStoreTest {
         inventory("tenant-a", "event-a", "general", 3);
         var first = service.hold(request("tenant-a", "event-a", "general", "key-one", 1));
         var second = service.hold(request("tenant-a", "event-a", "general", "key-two", 1));
-        store.release("tenant-a", first.bookingId(), "payment arrived after release", NOW);
-        store.release("tenant-a", second.bookingId(), "payment arrived after release", NOW);
+        store.release("tenant-a", first.bookingId(), transitionContext("payment arrived after release"), NOW);
+        store.release("tenant-a", second.bookingId(), transitionContext("payment arrived after release"), NOW);
         VerifiedPayment firstPayment = payment(first, "reconciliation-duplicate");
         store.recordUnappliedPayment(firstPayment, "booking_released", NOW);
         store.recordUnappliedPayment(firstPayment, "booking_released", NOW.plusSeconds(1));
@@ -323,7 +329,7 @@ class PgTicketBookingStoreTest {
     void paymentReconciliationCanBeResolvedIdempotently() throws Exception {
         inventory("tenant-a", "event-a", "general", 2);
         var booking = service.hold(request("tenant-a", "event-a", "general", "key-resolve", 1));
-        store.release("tenant-a", booking.bookingId(), "payment arrived after release", NOW);
+        store.release("tenant-a", booking.bookingId(), transitionContext("payment arrived after release"), NOW);
         store.recordUnappliedPayment(payment(booking, "provider-ref-resolve"), "booking_released", NOW);
 
         store.resolvePaymentReconciliation("tenant-a", "TEST_PROVIDER", "provider-ref-resolve",
@@ -351,6 +357,16 @@ class PgTicketBookingStoreTest {
                 "provider-ref-resolve", "different-case", "different decision", NOW.plusSeconds(180)))
                 .isInstanceOf(TicketBookingException.class)
                 .hasMessageContaining("already resolved differently");
+    }
+
+    private static BookingTransitionContext paymentContext() {
+        return new BookingTransitionContext("actor-payment", "correlation-payment",
+                BookingTransitionContext.Source.PAYMENT_CONFIRMATION, "payment_verified");
+    }
+
+    private static BookingTransitionContext transitionContext(String reason) {
+        return new BookingTransitionContext("actor-release", "correlation-release",
+                BookingTransitionContext.Source.USER_COMMAND, reason);
     }
 
     private boolean attemptTransition(Runnable transition) {
