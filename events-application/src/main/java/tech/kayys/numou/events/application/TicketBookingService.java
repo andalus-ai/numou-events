@@ -64,8 +64,7 @@ public final class TicketBookingService {
     private static String fingerprint(HoldRequest r) {
         String canonical = String.join("\n",
                 r.tenantId(), r.actorId(), r.eventId(), r.productId(), r.salesChannel(),
-                Integer.toString(r.quantity()), r.unitPrice().stripTrailingZeros().toPlainString(),
-                r.currency().toUpperCase(java.util.Locale.ROOT));
+                Integer.toString(r.quantity()));
         try {
             return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256")
                     .digest(canonical.getBytes(StandardCharsets.UTF_8)));
@@ -74,6 +73,10 @@ public final class TicketBookingService {
         }
     }
 
+    /**
+     * unitPrice and currency are retained temporarily for source compatibility only.
+     * They are never authoritative; the persistence adapter snapshots the published inventory price.
+     */
     public record HoldRequest(String tenantId, String actorId, String correlationId, String idempotencyKey,
                               String eventId, String productId, String salesChannel, int quantity,
                               BigDecimal unitPrice, String currency) {

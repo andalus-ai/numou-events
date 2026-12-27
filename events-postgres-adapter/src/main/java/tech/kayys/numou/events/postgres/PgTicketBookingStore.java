@@ -77,11 +77,7 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                 if (inventory == null) {
                     throw new TicketBookingException(Code.INVENTORY_NOT_FOUND, "ticket product inventory was not found");
                 }
-                if (!inventory.currency.equals(command.currency())
-                        || inventory.unitPrice.compareTo(command.unitPrice()) != 0) {
-                    throw new TicketBookingException(Code.INVALID_BOOKING_STATE,
-                            "requested ticket price or currency does not match the published inventory price");
-                }
+                // Price and currency are owned by the published inventory, never by the caller.
                 if (command.quantity() > inventory.maxPerOrder) {
                     throw new TicketBookingException(Code.INSUFFICIENT_INVENTORY, "quantity exceeds per-order limit");
                 }
@@ -100,7 +96,6 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                              total_amount, currency, status, created_at, expires_at, updated_at)
                         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'HELD', ?, ?, ?)
                         """;
-                BigDecimal total = command.unitPrice().multiply(BigDecimal.valueOf(command.quantity()));
                 try (PreparedStatement s = c.prepareStatement(insert)) {
                     s.setString(1, command.tenantId());
                     s.setObject(2, command.bookingId());
@@ -112,9 +107,10 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                     s.setString(8, command.requestFingerprint());
                     s.setString(9, command.salesChannel());
                     s.setInt(10, command.quantity());
-                    s.setBigDecimal(11, command.unitPrice());
+                    s.setBigDecimal(11, inventory.unitPrice);
+                    BigDecimal total = inventory.unitPrice.multiply(BigDecimal.valueOf(command.quantity()));
                     s.setBigDecimal(12, total);
-                    s.setString(13, command.currency());
+                    s.setString(13, inventory.currency);
                     s.setTimestamp(14, Timestamp.from(command.createdAt()));
                     s.setTimestamp(15, Timestamp.from(command.expiresAt()));
                     s.setTimestamp(16, Timestamp.from(command.createdAt()));
@@ -147,8 +143,15 @@ public final class PgTicketBookingStore implements TicketBookingStore {
         try (Connection c = dataSource.getConnection()) {
             c.setAutoCommit(false);
             try {
-                BookingSnapshot initial = find(c, tenant, bookingId, true);
-                lockInventory(c, tenant, initial.eventId(), initial.productId());
+                // Read immutable booking references without locking, then acquire locks in the
+                // global order: inventory row first, booking row second. release() and hold()
+                // use this same order; reversing it here can deadlock under concurrent requests.
+                BookingSnapshot initial = find(c, tenant, bookingId, false);
+                InventoryRow inventory = lockInventory(c, tenant, initial.eventId(), initial.productId());
+                if (inventory == null) {
+                    throw new TicketBookingException(Code.INVENTORY_NOT_FOUND,
+                            "ticket product inventory was not found for booking");
+                }
                 BookingSnapshot current = find(c, tenant, bookingId, true);
                 if ("CONFIRMED".equals(current.status())) {
                     if (!reference.equals(current.paymentReference())) {

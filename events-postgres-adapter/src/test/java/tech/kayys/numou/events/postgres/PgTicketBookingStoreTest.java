@@ -74,6 +74,21 @@ class PgTicketBookingStoreTest {
     }
 
     @Test
+    void bookingUsesPublishedInventoryPriceInsteadOfCallerSuppliedPrice() {
+        inventory("tenant-a", "event-a", "general", 3);
+        var request = request("tenant-a", "event-a", "general", "authoritative-price", 2);
+        var forgedPrice = new TicketBookingService.HoldRequest("tenant-a", "actor-1", "correlation-1",
+                "authoritative-price", "event-a", "general", "WEB", 2,
+                new BigDecimal("1.00"), "USD");
+
+        var booking = service.hold(forgedPrice);
+
+        assertThat(booking.unitPrice()).isEqualByComparingTo("125000.00");
+        assertThat(booking.totalAmount()).isEqualByComparingTo("250000.00");
+        assertThat(service.hold(request).bookingId()).isEqualTo(booking.bookingId());
+    }
+
+    @Test
     void idempotencyKeyCannotBeReusedForChangedPayload() {
         inventory("tenant-a", "event-a", "general", 5);
         service.hold(request("tenant-a", "event-a", "general", "same-key", 1));
@@ -136,6 +151,39 @@ class PgTicketBookingStoreTest {
                 .hasMessageContaining("expired");
         assertThat(service.hold(request("tenant-a", "event-a", "general", "key-1", 1)).status())
                 .isEqualTo("EXPIRED");
+    }
+
+    @Test
+    void concurrentConfirmAndReleaseUseConsistentLockOrderAndHaveSingleWinner() throws Exception {
+        inventory("tenant-a", "event-a", "general", 2);
+        var held = service.hold(request("tenant-a", "event-a", "general", "key-race", 1));
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            var confirm = pool.submit(() -> attemptTransition(() ->
+                    store.confirm("tenant-a", held.bookingId(), "verified-payment-race", NOW)));
+            var release = pool.submit(() -> attemptTransition(() ->
+                    store.release("tenant-a", held.bookingId(), "customer cancellation", NOW)));
+
+            boolean confirmWon = confirm.get(15, TimeUnit.SECONDS);
+            boolean releaseWon = release.get(15, TimeUnit.SECONDS);
+
+            assertThat((confirmWon ? 1 : 0) + (releaseWon ? 1 : 0)).isEqualTo(1);
+            var finalBooking = service.hold(request("tenant-a", "event-a", "general", "key-race", 1));
+            assertThat(finalBooking.status()).isIn("CONFIRMED", "RELEASED");
+            assertThat(finalBooking.status().equals("CONFIRMED")).isEqualTo(confirmWon);
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private boolean attemptTransition(Runnable transition) {
+        try {
+            transition.run();
+            return true;
+        } catch (TicketBookingException expected) {
+            if (expected.code() != TicketBookingException.Code.INVALID_BOOKING_STATE) throw expected;
+            return false;
+        }
     }
 
     private boolean attemptHold(TicketBookingService.HoldRequest request) {
