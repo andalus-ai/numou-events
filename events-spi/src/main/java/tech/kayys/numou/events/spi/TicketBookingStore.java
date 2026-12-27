@@ -11,7 +11,9 @@ public interface TicketBookingStore {
 
     BookingSnapshot placeHold(HoldCommand command);
 
-    BookingSnapshot confirm(String tenantId, UUID bookingId, String paymentReference, Instant now);
+    BookingSnapshot findBooking(String tenantId, UUID bookingId);
+
+    BookingSnapshot confirm(VerifiedPayment payment, Instant now);
 
     BookingSnapshot release(String tenantId, UUID bookingId, String reason, Instant now);
 
