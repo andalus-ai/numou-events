@@ -11,6 +11,11 @@ import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
 import java.util.concurrent.Callable;
+import java.util.List;
+import java.util.UUID;
+import java.sql.Connection;
+import java.sql.PreparedStatement;
+import java.sql.SQLException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeAll;
@@ -26,6 +31,9 @@ import tech.kayys.numou.events.spi.TicketBookingException;
 import tech.kayys.numou.events.spi.TicketBookingStore.Inventory;
 import tech.kayys.numou.events.spi.TicketBookingStore.BookingSnapshot;
 import tech.kayys.numou.events.spi.VerifiedPayment;
+import tech.kayys.numou.events.domain.TicketBookingLifecycleChanged;
+import tech.kayys.numou.reliability.outbox.OutboxEntry;
+import tech.kayys.numou.reliability.spi.port.JdbcOutboxAppendPort;
 
 @Testcontainers(disabledWithoutDocker = true)
 class PgTicketBookingStoreTest {
@@ -37,6 +45,7 @@ class PgTicketBookingStoreTest {
     private static PGSimpleDataSource dataSource;
     private PgTicketBookingStore store;
     private TicketBookingService service;
+    private TestOutboxAppender outbox;
 
     @BeforeAll
     static void createSchema() throws IOException, java.sql.SQLException {
@@ -69,15 +78,30 @@ class PgTicketBookingStoreTest {
                 if (v4 == null) throw new IllegalStateException("trusted transition context migration resource is missing");
                 statement.execute(new String(v4.readAllBytes(), StandardCharsets.UTF_8));
             }
+            statement.execute("""
+                    CREATE TABLE event_ticket_outbox_test (
+                        entry_id UUID PRIMARY KEY,
+                        event_id UUID NOT NULL,
+                        tenant_id UUID NOT NULL,
+                        event_type VARCHAR(200) NOT NULL,
+                        booking_id UUID NOT NULL,
+                        previous_status VARCHAR(16),
+                        new_status VARCHAR(16) NOT NULL,
+                        actor_id VARCHAR(200) NOT NULL,
+                        correlation_id VARCHAR(200) NOT NULL,
+                        occurred_at TIMESTAMPTZ NOT NULL
+                    )
+                    """);
         }
     }
 
     @BeforeEach
     void reset() throws java.sql.SQLException {
         try (var c = dataSource.getConnection(); var s = c.createStatement()) {
-            s.execute("TRUNCATE event_ticket_idempotency, event_ticket_booking, event_ticket_inventory CASCADE");
+            s.execute("TRUNCATE event_ticket_outbox_test, event_ticket_idempotency, event_ticket_booking, event_ticket_inventory CASCADE");
         }
-        store = new PgTicketBookingStore(dataSource);
+        outbox = new TestOutboxAppender(false);
+        store = newStore(outbox);
         service = service(store, NOW, Duration.ofMinutes(10));
     }
 
@@ -437,6 +461,46 @@ class PgTicketBookingStoreTest {
         } catch (TicketBookingException expected) {
             if (expected.code() != TicketBookingException.Code.INVALID_BOOKING_STATE) throw expected;
             return false;
+        }
+    }
+
+    private static PgTicketBookingStore newStore(TestOutboxAppender appender) {
+        return new PgTicketBookingStore(dataSource, appender,
+                tenantId -> UUID.nameUUIDFromBytes(("numou-tenant:" + tenantId).getBytes(StandardCharsets.UTF_8)));
+    }
+
+    private static final class TestOutboxAppender implements JdbcOutboxAppendPort {
+        private final boolean failAfterInsert;
+
+        private TestOutboxAppender(boolean failAfterInsert) {
+            this.failAfterInsert = failAfterInsert;
+        }
+
+        @Override
+        public void append(Connection connection, List<OutboxEntry> entries) throws SQLException {
+            try (PreparedStatement statement = connection.prepareStatement("""
+                    INSERT INTO event_ticket_outbox_test
+                        (entry_id, event_id, tenant_id, event_type, booking_id, previous_status,
+                         new_status, actor_id, correlation_id, occurred_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """)) {
+                for (OutboxEntry entry : entries) {
+                    var metadata = entry.envelope().metadata();
+                    var event = (TicketBookingLifecycleChanged) entry.envelope().payload();
+                    statement.setObject(1, entry.entryId());
+                    statement.setObject(2, metadata.eventId().value());
+                    statement.setObject(3, metadata.tenantId());
+                    statement.setString(4, entry.envelope().eventType());
+                    statement.setObject(5, event.bookingId());
+                    statement.setString(6, event.previousStatus());
+                    statement.setString(7, event.newStatus());
+                    statement.setString(8, event.actorId());
+                    statement.setString(9, metadata.correlationId().value());
+                    statement.setTimestamp(10, java.sql.Timestamp.from(event.occurredAt()));
+                    statement.executeUpdate();
+                }
+            }
+            if (failAfterInsert) throw new SQLException("injected outbox append failure");
         }
     }
 
