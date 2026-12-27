@@ -10,8 +10,9 @@ import java.util.UUID;
 
 /** Public, versioned fact describing a ticket booking lifecycle transition. */
 public record TicketBookingLifecycleChanged(
+        UUID eventId,
         UUID bookingId,
-        String eventId,
+        String scheduledEventId,
         String productId,
         String previousStatus,
         String newStatus,
@@ -26,8 +27,9 @@ public record TicketBookingLifecycleChanged(
     public static final EventVersion VERSION = EventVersion.V1;
 
     public TicketBookingLifecycleChanged {
+        Objects.requireNonNull(eventId, "eventId");
         Objects.requireNonNull(bookingId, "bookingId");
-        eventId = required(eventId, "eventId");
+        scheduledEventId = required(scheduledEventId, "scheduledEventId");
         productId = required(productId, "productId");
         newStatus = required(newStatus, "newStatus");
         if (quantity < 1) throw new IllegalArgumentException("quantity must be positive");
