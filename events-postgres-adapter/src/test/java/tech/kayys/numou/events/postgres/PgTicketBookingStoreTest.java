@@ -590,7 +590,7 @@ class PgTicketBookingStoreTest {
                     statement.setObject(6, event.bookingId());
                     statement.setString(7, event.previousStatus());
                     statement.setString(8, event.newStatus());
-                    statement.setString(9, event.actorId());
+                    statement.setString(9, metadata.actorId());
                     statement.setString(10, metadata.correlationId().value());
                     statement.setTimestamp(11, java.sql.Timestamp.from(event.occurredAt()));
                     statement.executeUpdate();
