@@ -600,9 +600,10 @@ public final class PgTicketBookingStore implements TicketBookingStore {
                                        String currency, Instant occurredAt, String reason) throws SQLException {
         UUID tenantUuid = Objects.requireNonNull(tenantUuidResolver.resolveTenantUuid(tenantId),
                 "tenant UUID resolver returned null");
-        var payload = new TicketBookingLifecycleChanged(bookingId, eventId, productId, previousStatus,
-                newStatus, quantity, totalAmount, currency, occurredAt, actorId, reason);
-        var metadata = new EventMetadata(EventId.generate(), CorrelationId.of(correlationId), null,
+        UUID eventOccurrenceId = UUID.randomUUID();
+        var payload = new TicketBookingLifecycleChanged(eventOccurrenceId, bookingId, eventId, productId,
+                previousStatus, newStatus, quantity, totalAmount, currency, occurredAt, actorId, reason);
+        var metadata = new EventMetadata(EventId.of(eventOccurrenceId), CorrelationId.of(correlationId), null,
                 tenantUuid, null, actorId, occurredAt.toString(), null);
         var envelope = EventEnvelope.of(metadata, payload);
         var entry = new OutboxEntry(UUID.randomUUID(), envelope, occurredAt, occurredAt, 0, false, null);
