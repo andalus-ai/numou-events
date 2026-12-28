@@ -3,6 +3,7 @@ package tech.kayys.numou.events.reliability;
 import jakarta.enterprise.context.ApplicationScoped;
 import jakarta.inject.Inject;
 import tech.kayys.numou.events.spi.TenantUuidResolver;
+import tech.kayys.numou.events.spi.TenantUuidPreloader;
 import tech.kayys.numou.foundation.domain.tenant.TenantId;
 import tech.kayys.numou.tenancy.domain.tenant.Tenant;
 import tech.kayys.numou.tenancy.spi.port.TenantRepository;
@@ -24,7 +25,7 @@ import java.util.concurrent.ConcurrentMap;
  * process-local cache therefore needs no rename invalidation protocol.
  */
 @ApplicationScoped
-public class TenantRepositoryUuidResolver implements TenantUuidResolver {
+public class TenantRepositoryUuidResolver implements TenantUuidResolver, TenantUuidPreloader {
 
     private static final int MAX_CACHE_ENTRIES = 10_000;
 
@@ -40,6 +41,7 @@ public class TenantRepositoryUuidResolver implements TenantUuidResolver {
      * Resolves and caches a trusted tenant code. Invoke before entering the
      * booking transaction; repository lookup may use the Tenancy database.
      */
+    @Override
     public UUID preload(String tenantCode) {
         String code = requireCode(tenantCode);
         UUID cached = tenantIds.get(code);
