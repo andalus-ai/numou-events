@@ -1,6 +1,7 @@
 package tech.kayys.numou.events.reliability;
 
 import org.junit.jupiter.api.Test;
+import tech.kayys.numou.events.spi.TenantUuidPreloader;
 import tech.kayys.numou.foundation.domain.audit.AuditMeta;
 import tech.kayys.numou.foundation.domain.tenant.TenantId;
 import tech.kayys.numou.tenancy.domain.tenant.Tenant;
@@ -21,7 +22,8 @@ class TenantRepositoryUuidResolverTest {
         Tenant tenant = tenant("shop-01");
         AtomicInteger repositoryReads = new AtomicInteger();
         TenantRepository repository = repositoryFor(tenant, repositoryReads);
-        var resolver = new TenantRepositoryUuidResolver(repository);
+        TenantUuidPreloader preloader = new TenantRepositoryUuidResolver(repository);
+        var resolver = (TenantRepositoryUuidResolver) preloader;
 
         UUID preloaded = resolver.preload("shop-01");
 
@@ -33,7 +35,8 @@ class TenantRepositoryUuidResolverTest {
     @Test
     void failsClosedWhenTenantWasNotPreloaded() {
         AtomicInteger repositoryReads = new AtomicInteger();
-        var resolver = new TenantRepositoryUuidResolver(repositoryFor(tenant("shop-02"), repositoryReads));
+        TenantUuidPreloader preloader = new TenantRepositoryUuidResolver(repositoryFor(tenant("shop-02"), repositoryReads));
+        var resolver = (TenantRepositoryUuidResolver) preloader;
 
         assertThatThrownBy(() -> resolver.resolveTenantUuid("shop-02"))
                 .isInstanceOf(IllegalStateException.class)
