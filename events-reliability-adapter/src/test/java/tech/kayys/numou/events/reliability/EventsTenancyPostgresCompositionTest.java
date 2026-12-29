@@ -20,7 +20,6 @@ import tech.kayys.numou.reliability.spi.port.JdbcOutboxAppendPort;
 import tech.kayys.numou.tenancy.adapter.postgres.PostgresTenantRepository;
 import tech.kayys.numou.tenancy.domain.tenant.Tenant;
 
-import javax.sql.DataSource;
 import java.io.InputStream;
 import java.math.BigDecimal;
 import java.nio.charset.StandardCharsets;
