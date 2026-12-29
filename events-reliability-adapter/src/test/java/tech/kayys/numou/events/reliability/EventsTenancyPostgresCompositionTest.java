@@ -10,7 +10,6 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 import tech.kayys.numou.events.application.TicketBookingService;
 import tech.kayys.numou.events.domain.TicketBookingLifecycleChanged;
 import tech.kayys.numou.events.postgres.PgTicketBookingStore;
-import tech.kayys.numou.events.spi.TicketBookingException;
 import tech.kayys.numou.events.spi.TicketBookingStore.Inventory;
 import tech.kayys.numou.events.spi.TenantUuidPreloader;
 import tech.kayys.numou.events.spi.VerifiedPayment;
