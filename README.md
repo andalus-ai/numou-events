@@ -53,10 +53,11 @@ This repository is a Maven multi-module project and expects the Numou framework 
 mvn -pl events-domain,events-spi,events-application,events-postgres-adapter,events-reliability-adapter -am test
 ```
 
-PostgreSQL adapter integration tests should use Testcontainers and must not require a developer-managed database. The runtime integration module requires the matching Numou Core Event SPI and Reliability adapter artifacts. The host must apply Core Reliability migrations V100-V102 before enabling lifecycle event delivery.
+PostgreSQL adapter integration tests should use Testcontainers and must not require a developer-managed database. The reliability adapter includes a cross-capability Testcontainers composition test using the real Numou Tenancy PostgreSQL repository; it verifies canonical tenant UUID propagation and fail-closed rollback when preload is skipped. The runtime integration module requires the matching Numou Core Event SPI and Reliability adapter artifacts. The host must apply Core Reliability migrations V100-V102 before enabling lifecycle event delivery.
 
 ## Architecture and contribution guidance
 
 - Read [AGENTS.md](AGENTS.md) before changing code.
 - Read [docs/architecture.md](docs/architecture.md) for ownership, module dependency direction and the target capability model.
+- Read [docs/integration.md](docs/integration.md) for host-side tenant preload and runtime composition.
 - Keep public contracts small, explicit, tenant-scoped and backward-compatible where practical.
