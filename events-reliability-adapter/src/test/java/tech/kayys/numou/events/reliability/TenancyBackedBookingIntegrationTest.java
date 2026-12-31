@@ -19,7 +19,6 @@ import tech.kayys.numou.foundation.domain.tenant.TenantId;
 import tech.kayys.numou.reliability.adapter.json.EventTypeRegistry;
 import tech.kayys.numou.reliability.adapter.json.JsonEventSerializer;
 import tech.kayys.numou.reliability.adapter.postgres.JdbcOutboxAppender;
-import tech.kayys.numou.reliability.outbox.OutboxEntry;
 import tech.kayys.numou.reliability.spi.port.JdbcOutboxAppendPort;
 import tech.kayys.numou.tenancy.adapter.postgres.PostgresTenantRepository;
 import tech.kayys.numou.tenancy.domain.tenant.Tenant;
@@ -34,7 +33,6 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
-import java.util.List;
 import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
